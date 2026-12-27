@@ -33,7 +33,7 @@ flowchart LR
 
 ## What makes this course job-ready
 
-It does not stop at the basics. It covers the advanced topics that 2026 interviews and real jobs actually require and that most courses skip: dynamic blocks, `for_each` vs `count` deeply, `moved`/`import` blocks, drift detection, native `terraform test`, CI/CD pipelines, HCP Terraform, and policy as code. Every lesson uses current, correct syntax (Terraform 1.10+ native state locking, AWS provider v5), a real-world analogy, diagrams, runnable AWS HCL, a hands-on lab, common mistakes, and a self-check.
+It does not stop at the basics. It covers the advanced topics that 2026 interviews and real jobs actually require and that most courses skip: dynamic blocks, `for_each` vs `count` deeply, `moved`/`import` blocks, drift detection, native `terraform test`, CI/CD pipelines, HCP Terraform, and policy as code. Every lesson uses current syntax, checked against Terraform 1.17.3 and AWS provider v6 (`~> 6.0`) in December 2026, a real-world analogy, diagrams, runnable AWS HCL, a hands-on lab, common mistakes, and a self-check.
 
 ---
 
@@ -74,11 +74,11 @@ flowchart LR
 ### Part 4 - Production and advanced (the job-ready part)
 | Day | Topic | What you learn |
 |---|---|---|
-| [Day 12](day12-refactoring-drift/notes.md) | **Refactoring and Drift** | moved blocks, import blocks, drift detection |
+| [Day 12](day12-refactoring-drift/notes.md) | **Refactoring and Drift** | moved, removed and import blocks, terraform query, drift detection |
 | [Day 13](day13-testing-validation/notes.md) | **Testing and Validation** | terraform test, tflint, security scanning |
 | [Day 14](day14-cicd/notes.md) | **CI/CD for Terraform** | Plan-on-PR, apply-on-merge, OIDC auth (GitHub Actions) |
-| [Day 15](day15-hcp-policy/notes.md) | **HCP Terraform and Policy as Code** | Remote runs, Sentinel/OPA governance |
-| [Day 16](day16-security-secrets/notes.md) | **Security and Secrets** | Auth, least privilege, secrets managers, state security |
+| [Day 15](day15-hcp-policy/notes.md) | **HCP Terraform and Policy as Code** | Remote runs, Sentinel/OPA, Terraform Policy, Stacks |
+| [Day 16](day16-security-secrets/notes.md) | **Security and Secrets** | Auth, least privilege, ephemeral values and write-only arguments, state security |
 | [Day 17](day17-capstone/notes.md) | **Capstone Project** | Full VPC + EC2 + RDS with modules and remote state |
 
 ---
@@ -101,7 +101,7 @@ flowchart LR
 
 ## Prerequisites
 - A cloud account (AWS is used in examples) - watch costs; always `destroy` after labs.
-- [Install Terraform](https://developer.hashicorp.com/terraform/downloads) (1.10+ recommended).
+- [Install Terraform](https://developer.hashicorp.com/terraform/install). The notes were checked with 1.17.3, the latest release in December 2026. Examples need 1.11 or newer.
 - Basic command-line comfort.
 
 > **Cost warning:** these labs create real cloud resources that may cost money. Run `terraform destroy` when you are done with each lab.
@@ -121,4 +121,4 @@ By the end you will be able to:
 ---
 
 **Start with** -> [Day 1: IaC and Your First Server](day01-iac-basics/notes.md)
-Next module -> [learn-docker](../learn-docker)
+Next module -> [learn-docker](https://github.com/siva9800/learn-docker)

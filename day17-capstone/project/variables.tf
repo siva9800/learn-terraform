@@ -35,7 +35,7 @@ variable "your_ip" {
 }
 
 variable "key_name" {
-  description = "EC2 key pair name"
+  description = "Name of an EC2 key pair that already exists in this region"
   type        = string
 }
 
@@ -45,13 +45,13 @@ variable "key_name" {
 variable "frontend_instance_type" {
   description = "Instance type for frontend"
   type        = string
-  default     = "t2.micro" # Free tier eligible
+  default     = "t3.micro"
 }
 
 variable "backend_instance_type" {
   description = "Instance type for backend"
   type        = string
-  default     = "t2.micro" # Free tier eligible
+  default     = "t3.micro"
 }
 
 variable "db_name" {
@@ -66,11 +66,8 @@ variable "db_username" {
   default     = "admin"
 }
 
-variable "db_password" {
-  description = "Database master password"
-  type        = string
-  sensitive   = true
-}
+# There is no db_password variable. RDS generates the master password and
+# stores it in AWS Secrets Manager (manage_master_user_password in modules/rds).
 
 variable "db_instance_class" {
   description = "RDS instance class"
@@ -91,9 +88,9 @@ variable "db_engine" {
 }
 
 variable "db_engine_version" {
-  description = "Database engine version"
+  description = "Database engine major version. RDS picks a current minor version."
   type        = string
-  default     = "8.0"
+  default     = "8.4"
 }
 
 variable "db_multi_az" {

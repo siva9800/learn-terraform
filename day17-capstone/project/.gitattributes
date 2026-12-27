@@ -1,0 +1,3 @@
+# Keep shell scripts with Unix line endings, even on Windows checkouts.
+# A Windows line ending after #!/bin/bash stops EC2 user data from running.
+*.sh text eol=lf

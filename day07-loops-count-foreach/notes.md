@@ -71,7 +71,7 @@ data "aws_ami" "amazon_linux" {
 resource "aws_instance" "web" {
   count         = 3
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro"
+  instance_type = "t3.micro"
 
   tags = {
     Name = "web-${count.index}"
@@ -112,7 +112,7 @@ variable "create_bastion" {
 resource "aws_instance" "bastion" {
   count         = var.create_bastion ? 1 : 0
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro"
+  instance_type = "t3.micro"
 
   tags = {
     Name = "bastion"
@@ -135,7 +135,7 @@ resource "aws_instance" "web" {
   for_each = toset(["alice", "bob", "carol"])
 
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro"
+  instance_type = "t3.micro"
 
   tags = {
     Name = each.key # "alice", "bob", "carol"
@@ -166,8 +166,8 @@ The real power shows up with a **map**, where each key carries its own configura
 ```hcl
 resource "aws_instance" "web" {
   for_each = {
-    api    = "t2.micro"
-    worker = "t2.small"
+    api    = "t3.micro"
+    worker = "t3.small"
     cache  = "t3.medium"
   }
 
@@ -198,7 +198,7 @@ variable "names" {
 resource "aws_instance" "web" {
   count         = length(var.names)
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro"
+  instance_type = "t3.micro"
   tags          = { Name = var.names[count.index] }
 }
 ```
@@ -222,29 +222,36 @@ flowchart TB
     end
     subgraph After["count - after (names = alice, carol)"]
         a0["[0] = alice"]
-        a1["[1] = carol  (was bob's slot!)"]
+        a1["[1] = bob's server, renamed carol"]
     end
     b0 --> a0
-    b1 -.->|"index 1 now holds carol<br/>bob is gone, carol MOVED"| a1
-    b2 -.->|"index 2 no longer exists"| X["destroyed"]
+    b1 -.->|"index 1 should now be carol<br/>so bob's server is retagged"| a1
+    b2 -.->|"index 2 no longer exists"| X["the REAL carol server<br/>is destroyed"]
     style Before fill:#e3f2fd,stroke:#1565c0
     style After fill:#ffebee,stroke:#c62828
 ```
 
-Because identity is the position, slot `[1]` used to be bob and is now carol. Terraform thinks: "the resource at index 1 changed from bob to carol, and index 2 disappeared." So it **destroys and recreates** the instance at index 1 and destroys index 2. You wanted to delete one server; you disrupted **two**. On real infrastructure that can mean recreating live servers by accident.
+Because identity is the position, slot `[1]` used to be bob and is now carol. Terraform thinks: "the server at index 1 should now be called carol, and index 2 is no longer wanted." In this example the only per-server difference is the `Name` tag, and tags can be changed in place. So the plan is:
+
+- `aws_instance.web[1]` (bob's server) is **updated in place**: its `Name` tag changes from bob to carol.
+- `aws_instance.web[2]` (the real carol's server) is **destroyed**.
+
+Read that again. You wanted to delete bob's server. Instead bob's server keeps running under carol's name, and carol's server, with everything on it, is deleted. The plan summary says `1 to change, 1 to destroy`, which looks harmless unless you read which address is being destroyed. That is the danger: **the wrong server gets deleted.**
+
+It can be worse. If the value that differs per index is an argument that cannot change in place (for example `ami`, `availability_zone`, or `subnet_id`), Terraform must also **destroy and recreate** the server at index 1. Then you have disrupted two servers to remove one.
 
 Now the same removal with `for_each` over a set:
 
 ```mermaid
 flowchart TB
     subgraph BeforeF["for_each - before"]
-        fb0['[alice]']
-        fb1['[bob]']
-        fb2['[carol]']
+        fb0["[alice]"]
+        fb1["[bob]"]
+        fb2["[carol]"]
     end
     subgraph AfterF["for_each - after (remove bob)"]
-        fa0['[alice]  untouched']
-        fa2['[carol]  untouched']
+        fa0["[alice]  untouched"]
+        fa2["[carol]  untouched"]
     end
     fb0 --> fa0
     fb1 -.->|"only [bob] is destroyed"| XF["destroyed"]
@@ -263,7 +270,7 @@ Because identity is the **name**, `aws_instance.web["alice"]` and `aws_instance.
 | Instance identity | position/index (0, 1, 2...) | a stable string key |
 | Reference | `aws_instance.web[0]` | `aws_instance.web["alice"]` |
 | Per-item variable | `count.index` | `each.key`, `each.value` |
-| Remove a middle item | shifts indexes; destroys/recreates everything after it | surgical; only that item is removed |
+| Remove a middle item | later items shift index; they are updated (or replaced) to match, and the last one is destroyed, which can delete the wrong server | surgical; only that item is removed |
 | Per-instance different settings | awkward (index into parallel lists) | natural (map value per key) |
 | Best for | truly identical copies; on/off toggle | items with stable identities (the common case) |
 
@@ -297,8 +304,8 @@ variable "servers" {
     az            = string
   }))
   default = {
-    api    = { instance_type = "t2.micro", az = "us-east-1a" }
-    worker = { instance_type = "t2.small", az = "us-east-1b" }
+    api    = { instance_type = "t3.micro", az = "us-east-1a" }
+    worker = { instance_type = "t3.small", az = "us-east-1b" }
     cache  = { instance_type = "t3.medium", az = "us-east-1a" }
   }
 }
@@ -386,7 +393,7 @@ The same index-shift rules apply: prefer `for_each` on modules for the same reas
 1. **Using a list directly with `for_each`.** `for_each` accepts only a **set** or a **map**. Wrap lists with `toset([...])`, or convert to a map with a for-expression. A raw `list` gives `Invalid for_each argument`.
 2. **"Invalid for_each argument ... value depends on resource attributes that cannot be determined until apply."** `for_each` **keys** must be known at **plan** time. If your keys come from another resource's not-yet-created attribute (like an ID Terraform will assign during apply), Terraform cannot plan. Fix: key on values known up front (names, fixed IDs, input variables), not on computed outputs.
 3. **Putting both `count` and `for_each` on the same resource.** Illegal - a resource may use one or the other, never both. Pick the right loop for the data shape.
-4. **Reaching for `count` when items have identity.** This is the index-shift trap. If you will ever add or remove items in the middle, `count` will churn unrelated resources. Use `for_each`.
+4. **Reaching for `count` when items have identity.** This is the index-shift trap. If you will ever add or remove items in the middle, `count` will change unrelated resources and destroy the last one, which may not be the one you meant. Use `for_each`.
 5. **Forgetting `count` output is always a list.** Even `count = 1` gives you `aws_instance.x[0]`, not `aws_instance.x`. Index it.
 6. **Duplicate keys in a for-expression.** `{ for u in var.users : u.name => u }` fails if two users share a name. Keys must be unique.
 
@@ -420,16 +427,18 @@ terraform plan
 #    Observe: ONLY worker is destroyed. api and cache are untouched.
 #    That is for_each keying by name.
 
-# 7. (Optional) Rewrite the same thing with count over a list of names,
-#    apply, then delete the MIDDLE name and plan.
-#    Observe: everything after the removed index is destroyed/recreated.
+# 7. (Optional) Rewrite it with count over a list of names (the
+#    alice/bob/carol example from Part 3), apply, then delete the MIDDLE
+#    name and plan.
+#    Observe: web[1] is updated in place (its Name tag goes bob -> carol)
+#    and web[2], the real carol server, is destroyed.
 #    That is the index-shift gotcha, live.
 
 # 8. Clean up
 terraform destroy
 ```
 
-**Success check:** with `for_each`, removing the middle server plans exactly **1 to destroy, 0 to change** for the others. With `count`, removing the middle name plans destroys/recreations for the items after it.
+**Success check:** with `for_each`, removing the middle server plans exactly **1 to destroy, 0 to change** for the others. With `count`, removing the middle name plans `1 to change, 1 to destroy`: bob's server is renamed carol, and the real carol server is the one destroyed.
 
 ---
 
@@ -446,7 +455,7 @@ terraform destroy
 
 1. A **set** or a **map**. A plain list errors with "Invalid for_each argument" - wrap it with `toset([...])` or convert it to a map with a for-expression.
 2. `count.index` is `0` for the first instance; you reference it as `aws_instance.web[0]` (count output is always a list).
-3. With `count`, instances are identified by position. Removing an item from the middle shifts every later index down, so Terraform sees those slots as "changed" and destroys/recreates everything after the removed item. `for_each` keys by a stable string, so only the removed item is affected.
+3. With `count`, instances are identified by position. Removing an item from the middle shifts every later item down one index, so Terraform changes the servers in those slots to match their new item and destroys the last slot. The server you meant to remove can survive under another name while a different server is deleted; if the changed value forces replacement (like `ami` or `availability_zone`), servers are recreated too. `for_each` keys by a stable string, so only the removed item is affected.
 4. `for_each` over a **map of objects**, where each key is the role name and each value carries `instance_type` and `az` (e.g. `each.value.instance_type`).
 5. For truly identical, order-independent copies, or a simple on/off toggle with `count = var.create ? 1 : 0`.
 </details>

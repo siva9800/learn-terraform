@@ -1,4 +1,3 @@
-
 # modules/security_groups/variables.tf
 variable "vpc_id" {
   description = "VPC ID"
@@ -20,3 +19,11 @@ variable "your_ip" {
   type        = string
 }
 
+variable "public_ports" {
+  description = "Ports the frontend accepts from the internet, keyed by name"
+  type        = map(number)
+  default = {
+    http  = 80
+    https = 443
+  }
+}

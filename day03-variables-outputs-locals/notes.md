@@ -21,7 +21,8 @@ If your only tool is copy-paste, you end up with `main-dev.tf` and `main-prod.tf
 By the end of Day 3 you will be able to:
 - Declare input variables with `type`, `description`, and `default`, and explain why they matter.
 - Use every Terraform type: `string`, `number`, `bool`, `list`, `set`, `map`, `object`, and `tuple`.
-- Guard inputs with `validation` blocks using `contains(...)` and `can(regex(...))`.
+- Make object fields optional with `optional()`, and stop `null` sneaking in with `nullable = false`.
+- Guard inputs with `validation` blocks using `contains(...)` and `can(regex(...))`, including rules that compare two variables.
 - Mark secrets with `sensitive = true` and understand its one big limitation.
 - Provide variable values several ways and know exactly which one wins (precedence).
 - Use `.tfvars` files, including auto-loaded ones.
@@ -50,7 +51,7 @@ A variable is a named input to your configuration. You declare it once, then ref
 variable "instance_type" {
   type        = string
   description = "EC2 instance size to launch"
-  default     = "t2.micro"
+  default     = "t3.micro"
 }
 
 variable "environment" {
@@ -91,12 +92,12 @@ Types are the shape of the data. Terraform has three primitive types and four co
 
 | Type | Holds | Example value |
 |---|---|---|
-| `string` | Text | `"t2.micro"` |
+| `string` | Text | `"t3.micro"` |
 | `number` | Whole or decimal number | `3` or `1.5` |
 | `bool` | True or false | `true` |
 | `list(...)` | Ordered items, duplicates allowed, indexed by position | `["a", "b", "a"]` |
 | `set(...)` | Unordered unique items, no duplicates, no index | `["a", "b"]` |
-| `map(...)` | Key-value pairs, all values the same type | `{ dev = "t2.micro" }` |
+| `map(...)` | Key-value pairs, all values the same type | `{ dev = "t3.micro" }` |
 | `object({...})` | Fixed-shape record, named fields of mixed types | `{ name = "web", size = 2 }` |
 | `tuple([...])` | Fixed-length ordered list of mixed types | `["web", 2, true]` |
 
@@ -129,7 +130,7 @@ variable "allowed_ports" {
 variable "instance_sizes" {
   type = map(string)
   default = {
-    dev  = "t2.micro"
+    dev  = "t3.micro"
     prod = "t3.large"
   }
 }
@@ -155,6 +156,54 @@ variable "server_spec" {
 
 Rules of thumb: use a `list` when order matters or duplicates are allowed, a `set` when items must be unique and order does not matter, a `map` for lookups by key, an `object` for a fixed record of named fields, and a `tuple` only when you truly need mixed types in a fixed order (rare).
 
+### Optional object attributes: `optional()`
+
+A plain `object({...})` is strict: the caller must fill in **every** field, every time. That gets tiresome when most fields have a sensible default. Think of a hotel booking form where only your name is required; breakfast, late checkout, and extra pillows are optional boxes with a normal value already ticked.
+
+`optional(type, default)` marks a field as optional and gives the value to use when the caller leaves it out (Terraform 1.3+):
+
+```hcl
+variable "server" {
+  description = "Settings for one web server"
+  type = object({
+    name          = string                       # required
+    instance_type = optional(string, "t3.micro") # optional, with a default
+    monitoring    = optional(bool, false)        # optional, with a default
+    extra_tags    = optional(map(string), {})    # optional, empty map if left out
+    key_name      = optional(string)             # optional, null if left out
+  })
+}
+```
+
+Now the caller only has to give the name. Here is what Terraform fills in, from a real `terraform console` run with `-var='server={ name = "web" }'`:
+
+```
+> var.server
+{
+  "extra_tags" = tomap({})
+  "instance_type" = "t3.micro"
+  "key_name" = tostring(null)
+  "monitoring" = false
+  "name" = "web"
+}
+```
+
+Every missing field got its default, and `key_name`, which has no default, became `null` (meaning "not set"). Many resource arguments treat `null` as "leave this out", so an optional field with no default is a clean way to say "only set this if the caller asked".
+
+### `nullable = false`: never let a variable be null
+
+Normally a caller can pass `null` on purpose, and your code then has to cope with "no value". Add `nullable = false` and Terraform will never hand your code a `null`: if the caller passes `null`, the variable falls back to its `default` instead.
+
+```hcl
+variable "environment" {
+  type     = string
+  default  = "dev"
+  nullable = false # passing null gives you "dev", never null
+}
+```
+
+This matters most in modules (Day 10), where you do not control what the caller passes.
+
 ---
 
 ## Validation blocks: reject bad input early
@@ -165,11 +214,11 @@ A `validation` block runs a `condition` when the value is set. If the condition 
 variable "instance_type" {
   type        = string
   description = "EC2 instance size"
-  default     = "t2.micro"
+  default     = "t3.micro"
 
   validation {
-    condition     = contains(["t2.micro", "t3.micro", "t3.small"], var.instance_type)
-    error_message = "instance_type must be one of: t2.micro, t3.micro, t3.small."
+    condition     = contains(["t3.micro", "t3.small", "t3.medium"], var.instance_type)
+    error_message = "instance_type must be one of: t3.micro, t3.small, t3.medium."
   }
 }
 
@@ -198,6 +247,37 @@ Two patterns you will reuse constantly:
 
 - `contains([...], var.x)` - "is this value one of an allowed list?" Perfect for enums like environment or instance size.
 - `can(regex("...", var.x))` - `regex(...)` errors if the pattern does not match; wrapping it in `can(...)` turns that error into a clean `true`/`false`, so the pattern becomes a pass/fail test for naming rules.
+
+### Validation that checks two variables together (Terraform 1.9+)
+
+Some rules involve more than one input. "The maximum number of servers must not be smaller than the minimum" cannot be checked by looking at one value alone. Before Terraform 1.9, a validation block could only look at its own variable. Since 1.9, the `condition` can refer to **other variables** (and other objects in the same module, such as data sources).
+
+```hcl
+variable "min_size" {
+  type    = number
+  default = 1
+}
+
+variable "max_size" {
+  type    = number
+  default = 3
+
+  validation {
+    condition     = var.max_size >= var.min_size
+    error_message = "max_size (${var.max_size}) must be greater than or equal to min_size (${var.min_size})."
+  }
+}
+```
+
+Run `terraform plan -var="min_size=4" -var="max_size=2"` and Terraform stops before it builds anything. The key lines of the real output:
+
+```
+Error: Invalid value for variable
+...
+max_size (2) must be greater than or equal to min_size (4).
+```
+
+Notice the error message itself uses `${...}` to show the actual values. A message that says what was wrong and what was received saves the reader a trip back to the code.
 
 ---
 
@@ -274,7 +354,7 @@ A `.tfvars` file is just a list of `name = value` pairs. It sets values; it does
 # terraform.tfvars  - auto-loaded, no flag needed
 region         = "us-east-1"
 environment    = "dev"
-instance_type  = "t2.micro"
+instance_type  = "t3.micro"
 instance_count = 1
 ```
 
@@ -291,7 +371,7 @@ A common real-world pattern is one custom file per environment:
 ```hcl
 # dev.tfvars
 environment    = "dev"
-instance_type  = "t2.micro"
+instance_type  = "t3.micro"
 instance_count = 1
 
 # prod.tfvars
@@ -305,7 +385,7 @@ terraform apply -var-file="dev.tfvars"    # small dev stack
 terraform apply -var-file="prod.tfvars"   # big prod stack, same code
 ```
 
-> Because `.tfvars` files often hold environment-specific and sometimes sensitive values, keep them out of Git (`*.tfvars` was in the Day 1 `.gitignore`).
+> Commit `dev.tfvars` and `prod.tfvars`: they hold sizes, counts and names, and a teammate should review a change like `instance_count = 5` becoming `50`. Never put a password or key in them. Secret values go in a file Git ignores (`secrets.tfvars`, from the Day 1 `.gitignore`) or in `TF_VAR_*` environment variables (Day 16). Day 11 uses this split for environments.
 
 ---
 
@@ -340,7 +420,7 @@ terraform output -raw public_ip   # raw value, no quotes - good for scripts
 terraform output -json        # machine-readable, for pipelines
 ```
 
-**Why outputs matter:** they surface the values you actually need after building (no digging in the AWS console), and they are how one Terraform **module** hands data to another - a networking module outputs a subnet ID that a server module takes as input. Modules are Day 8; outputs are the plumbing that connects them.
+**Why outputs matter:** they surface the values you actually need after building (no digging in the AWS console), and they are how one Terraform **module** hands data to another - a networking module outputs a subnet ID that a server module takes as input. Modules are Day 10; outputs are the plumbing that connects them.
 
 ---
 
@@ -427,10 +507,10 @@ variable "environment" {
 variable "instance_type" {
   type        = string
   description = "EC2 instance size"
-  default     = "t2.micro"
+  default     = "t3.micro"
 
   validation {
-    condition     = contains(["t2.micro", "t3.micro", "t3.small", "t3.large"], var.instance_type)
+    condition     = contains(["t3.micro", "t3.small", "t3.large"], var.instance_type)
     error_message = "instance_type must be one of the approved sizes."
   }
 }
@@ -519,7 +599,7 @@ flowchart LR
 2. **Expecting `sensitive = true` to secure a value.** It only masks console output. The value is still plaintext in the state file. Encrypt and protect state (Day 16).
 3. **Assuming a custom `.tfvars` file auto-loads.** Only `terraform.tfvars` and `*.auto.tfvars` are automatic. A file like `prod.tfvars` needs `-var-file="prod.tfvars"`.
 4. **Getting precedence backwards.** A `-var` on the command line overrides everything, including files. The `default` in the block is the weakest source, used only when nothing else sets the value.
-5. **Committing `.tfvars` to Git.** They often hold environment-specific or sensitive values. Keep them ignored, as set up on Day 1.
+5. **Putting secrets in a committed `.tfvars` file.** Per-environment files like `prod.tfvars` are committed so they can be reviewed, so a password in one ends up in Git history. Keep secret values in an ignored `secrets.tfvars` or in `TF_VAR_*` environment variables.
 6. **Skipping `type` and `description`.** Untyped variables accept anything and fail confusingly later. A one-line type and description saves hours.
 
 ---
@@ -534,7 +614,7 @@ mkdir tf-vars-lab && cd tf-vars-lab
 # 2. Create two environment files
 #    dev.tfvars:
 #      environment    = "dev"
-#      instance_type  = "t2.micro"
+#      instance_type  = "t3.micro"
 #    prod.tfvars:
 #      environment    = "prod"
 #      instance_type  = "t3.large"
@@ -561,7 +641,7 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"
 terraform destroy -var-file="dev.tfvars"
 ```
 
-**Success check:** DEV builds a `t2.micro` named `webapp-dev-web`; step 6 fails with your `environment` error message; in step 7 the plan shows `t3.small`, proving the CLI beat the file.
+**Success check:** DEV builds a `t3.micro` named `webapp-dev-web`; step 6 fails with your `environment` error message; in step 7 the plan shows `t3.small`, proving the CLI beat the file.
 
 ---
 
@@ -572,6 +652,8 @@ terraform destroy -var-file="dev.tfvars"
 3. What does `sensitive = true` actually protect - and what does it not protect?
 4. When do you need `-var-file`, and when is a `.tfvars` file loaded automatically?
 5. Give one clear difference between a variable and a local.
+6. A variable has type `object({ name = string, instance_type = optional(string, "t3.micro") })`. The caller passes `{ name = "api" }`. What value does `instance_type` get, and what would it be with `optional(string)` and no default?
+7. You want to reject a plan where `max_size` is smaller than `min_size`. Where do you write that check, and which Terraform version made it possible?
 
 <details>
 <summary>Answers</summary>
@@ -581,6 +663,8 @@ terraform destroy -var-file="dev.tfvars"
 3. It masks the value in `plan`/`apply` console output (and in outputs derived from it). It does **not** encrypt or hide the value in the state file, where it stays plaintext.
 4. A custom-named file such as `prod.tfvars` needs `-var-file`. Files named `terraform.tfvars`/`terraform.tfvars.json` and any `*.auto.tfvars` are loaded automatically.
 5. A variable is an external input you can set from CLI, files, or env (`var.x`); a local is computed internally and cannot be set from outside (`local.x`).
+6. `"t3.micro"`, the default given inside `optional()`. With `optional(string)` and no default it would be `null`.
+7. In a `validation` block on one of the two variables (for example on `max_size`), with `condition = var.max_size >= var.min_size`. Validation rules that refer to other variables work from Terraform 1.9.
 </details>
 
 ---
@@ -589,7 +673,8 @@ terraform destroy -var-file="dev.tfvars"
 
 - Input variables (`variable {}`) pull the changeable bits out of your code so the same files serve dev and prod - your coffee order form.
 - Terraform types run from primitives (`string`, `number`, `bool`) to collections and structures (`list`, `set`, `map`, `object`, `tuple`).
-- `validation` blocks reject bad input early using `contains([...], var.x)` and `can(regex(...))`.
+- `optional(type, default)` makes object fields optional with a default; `nullable = false` means a variable is never `null`.
+- `validation` blocks reject bad input early using `contains([...], var.x)` and `can(regex(...))`; since 1.9 a rule can compare several variables.
 - `sensitive = true` masks console output only; the value still lands in state (Day 16).
 - Precedence, strongest to weakest: CLI `-var`/`-var-file` > `*.auto.tfvars` > `terraform.tfvars.json` > `terraform.tfvars` > `TF_VAR_` env > block `default`.
 - `terraform.tfvars` and `*.auto.tfvars` auto-load; custom files need `-var-file`.

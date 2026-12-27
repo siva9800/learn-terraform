@@ -1,4 +1,3 @@
-
 # modules/rds/outputs.tf
 output "db_endpoint" {
   description = "Database endpoint"
@@ -13,4 +12,9 @@ output "db_name" {
 output "db_arn" {
   description = "Database ARN"
   value       = aws_db_instance.main.arn
+}
+
+output "master_user_secret_arn" {
+  description = "ARN of the Secrets Manager secret that holds the master password"
+  value       = one(aws_db_instance.main.master_user_secret[*].secret_arn)
 }
