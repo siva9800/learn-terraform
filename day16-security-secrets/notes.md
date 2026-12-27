@@ -34,7 +34,8 @@ By the end of Day 16 you will be able to:
 - Encrypt state at rest and lock down who can read the state bucket.
 - Read secrets from AWS Secrets Manager and SSM Parameter Store via `data` sources instead of hardcoding them.
 - Generate secrets with `random_password` and store them safely.
-- Keep `*.tfstate`, `*.tfvars`, and `.terraform/` out of Git.
+- Keep secrets out of state entirely with **ephemeral resources**, **ephemeral variables/outputs** (1.10+) and **write-only arguments** such as `password_wo` (1.11+), or let RDS own the password with `manage_master_user_password`.
+- Keep `*.tfstate`, plan files, secret `.tfvars` files and `.terraform/` out of Git, and commit `.terraform.lock.hcl`.
 - Harden resources (encryption, tight security groups) and let scanners catch mistakes.
 
 ---
@@ -143,6 +144,8 @@ Whatever identity Terraform assumes, give it only the permissions it actually ne
 - Scope the policy to the services and resources this project manages (EC2, RDS, S3 for one app - not the whole account).
 - Prefer separate roles per environment (a `dev` role cannot touch `prod`).
 - Deny the ability to read other teams' state buckets.
+- Split **plan** and **apply** identities in CI: a read-only role for plans (which run code from pull requests) and a separate apply role that only the approved production job can assume. Day 14 shows the full setup.
+- Remember the state lock: with `use_lockfile = true`, every identity that runs `plan` or `apply` needs `s3:GetObject`, `s3:PutObject` and `s3:DeleteObject` on the `<key>.tflock` object, plus `s3:GetObject` (and for apply, `s3:PutObject`) on the state key and `s3:ListBucket` on the bucket. That is the full list in the Terraform S3 backend docs.
 
 Least privilege limits the blast radius. If the keycard only opens one room, losing it is annoying, not catastrophic.
 
@@ -178,7 +181,7 @@ So the defense is threefold:
        region         = "us-east-1"
        encrypt        = true                              # server-side encryption
        kms_key_id     = "arn:aws:kms:us-east-1:123456789012:key/abc-123"
-       use_lockfile   = true                              # native state locking (Terraform 1.10+)
+       use_lockfile   = true                              # native state locking (GA in Terraform 1.11)
      }
    }
    ```
@@ -187,7 +190,191 @@ So the defense is threefold:
 
 ---
 
+## The modern fix: ephemeral values and write-only arguments
+
+For years, "encrypt the state" was the only answer, because any secret Terraform touched ended up in state. Terraform 1.10 and 1.11 changed that. You can now pass a secret **through** Terraform without Terraform ever writing it down.
+
+Back to the diary. Until now, everything Terraform saw went into the diary. The new features are like a **sealed envelope**: Terraform carries it to the database, the database opens it, and Terraform never reads it or copies it into the diary.
+
+| Feature | Since | What it is |
+|---|---|---|
+| **Ephemeral resource** (`ephemeral "..." "..." {}`) | 1.10 | Reads or generates a value fresh in each run. It is never saved to state or plan files. |
+| **Ephemeral variable / output** (`ephemeral = true`) | 1.10 | An input or a child-module output that exists only during the run. |
+| **Write-only argument** (names end in `_wo`) | 1.11 | A resource argument that is sent to the provider but never stored. It comes with a `_wo_version` number. |
+
+### See it with your own eyes (no cloud needed)
+
+Make a folder with this `main.tf`. It uses only the `random` provider, so it runs on your laptop for free:
+
+```hcl
+terraform {
+  required_version = ">= 1.11"
+  required_providers {
+    random = {
+      source  = "hashicorp/random"
+      version = "~> 3.9"
+    }
+  }
+}
+
+# A normal resource: the generated password is saved in state.
+resource "random_password" "stored" {
+  length = 20
+}
+
+# An ephemeral resource: generated fresh in each run, never saved.
+ephemeral "random_password" "temporary" {
+  length = 20
+}
+```
+
+```bash
+terraform init
+terraform apply -auto-approve
+terraform state list
+```
+
+Real output (Terraform 1.17.3):
+
+```
+ephemeral.random_password.temporary: Opening...
+random_password.stored: Creating...
+ephemeral.random_password.temporary: Opening complete after 1s
+ephemeral.random_password.temporary: Closing...
+ephemeral.random_password.temporary: Closing complete after 0s
+random_password.stored: Creation complete after 1s [id=none]
+
+Apply complete! Resources: 1 added, 0 changed, 0 destroyed.
+```
+
+```
+random_password.stored
+```
+
+Only `random_password.stored` is in state. Open `terraform.tfstate` and you will find its password under `"result"` in plain text. The word `temporary` does not appear in the file at all. The ephemeral one was opened, used, and closed.
+
+### Ephemeral resources you will use on AWS
+
+The AWS provider (6.x) has ephemeral versions of the secret readers from Pattern 1 below, plus a password generator:
+
+- `ephemeral "aws_secretsmanager_secret_version"` - read a secret from Secrets Manager.
+- `ephemeral "aws_ssm_parameter"` - read an SSM parameter (it takes the parameter's `arn`, and `with_decryption = true` for a SecureString).
+- `ephemeral "aws_secretsmanager_random_password"` - ask Secrets Manager to generate a password.
+- From the `random` provider: `ephemeral "random_password"`.
+
+An ephemeral value can only go to places that also do not store it: a **write-only argument**, a `provider` block, another ephemeral resource, or an ephemeral variable or output. If you try to put it in a normal argument such as `password`, Terraform refuses, because that would write it to state. Real `terraform validate` output:
+
+```
+Error: Invalid use of ephemeral value
+
+  with aws_db_instance.bad,
+  on main.tf line 16, in resource "aws_db_instance" "bad":
+  16:   password          = ephemeral.random_password.db.result
+
+Ephemeral values are not valid for "password", because it is not a write-only
+attribute and must be persisted to state.
+```
+
+### Write-only arguments: `password_wo` and `secret_string_wo`
+
+Here is the full chain from the Terraform docs, adapted: generate a password, store it in Secrets Manager, and give it to RDS, with the password never touching state or the plan file.
+
+```hcl
+# 1. Generate a password. Ephemeral: it is never written to state or plan.
+ephemeral "random_password" "db" {
+  length           = 24
+  override_special = "!#$%&*()-_=+"
+}
+
+# 2. Store it in Secrets Manager through a WRITE-ONLY argument.
+resource "aws_secretsmanager_secret" "db" {
+  name = "prod/app/db-password"
+}
+
+variable "db_password_version" {
+  description = "Bump this number to rotate the password."
+  type        = number
+  default     = 1
+}
+
+resource "aws_secretsmanager_secret_version" "db" {
+  secret_id                = aws_secretsmanager_secret.db.id
+  secret_string_wo         = ephemeral.random_password.db.result
+  secret_string_wo_version = var.db_password_version
+}
+
+# 3. Read it back as an ephemeral value...
+ephemeral "aws_secretsmanager_secret_version" "db" {
+  secret_id = aws_secretsmanager_secret_version.db.secret_id
+}
+
+# 4. ...and hand it to RDS through another write-only argument.
+resource "aws_db_instance" "app" {
+  identifier          = "app-db"
+  engine              = "postgres"
+  instance_class      = "db.t4g.micro"
+  allocated_storage   = 20
+  username            = "appadmin"
+  password_wo         = ephemeral.aws_secretsmanager_secret_version.db.secret_string
+  password_wo_version = aws_secretsmanager_secret_version.db.secret_string_wo_version
+  storage_encrypted   = true
+  skip_final_snapshot = true
+}
+```
+
+**Why the `_wo_version` number?** Terraform does not store the write-only value, so it cannot tell whether the password changed. The version number *is* stored. When you change `db_password_version` from `1` to `2`, the plan shows the version change, Terraform sends the new value, and the provider updates the secret and the database. That is how you **rotate** the password: bump the number, plan, apply. If the number stays the same, the provider leaves the password alone.
+
+### The simplest option for RDS: let AWS own the password
+
+If you do not need to choose the password yourself, do not handle it at all:
+
+```hcl
+resource "aws_db_instance" "managed" {
+  identifier                  = "app-db-managed"
+  engine                      = "postgres"
+  instance_class              = "db.t4g.micro"
+  allocated_storage           = 20
+  username                    = "appadmin"
+  manage_master_user_password = true
+  storage_encrypted           = true
+  skip_final_snapshot         = true
+}
+```
+
+With `manage_master_user_password = true`, RDS generates the master password and keeps it in AWS Secrets Manager. Terraform never sees it. The resource exposes the secret's ARN in `master_user_secret`, so your application (or a person with the right IAM permission) reads the password from Secrets Manager. The Day 17 capstone uses this.
+
+### Ephemeral variables
+
+For a value you pass in at run time, such as a short-lived token, mark the variable ephemeral:
+
+```hcl
+variable "session_token" {
+  type      = string
+  ephemeral = true # accepted at run time, never saved in state or plan
+  default   = null
+}
+```
+
+You can only use it in the same places as other ephemeral values (write-only arguments, provider blocks, ephemeral resources). Child modules can also return values with `ephemeral = true` on an `output` block; the root module's outputs cannot be ephemeral.
+
+### Which one should I use?
+
+| Situation | Use |
+|---|---|
+| RDS master password, and you do not care what it is | `manage_master_user_password = true` |
+| A password Terraform should create and store in Secrets Manager | `ephemeral "random_password"` + `secret_string_wo` |
+| A secret that already exists in Secrets Manager or SSM | `ephemeral "aws_secretsmanager_secret_version"` / `ephemeral "aws_ssm_parameter"` + a `_wo` argument |
+| The resource has no `_wo` argument yet | A `data` source or `TF_VAR_*` (Patterns 1 and 3 below), and encrypt the state |
+
+Check the provider docs for each resource: only arguments whose names end in `_wo` are write-only. Everything in this section needs Terraform 1.11 or newer (ephemeral resources alone need 1.10). It was checked with `terraform validate` and a `mock_provider` test on Terraform 1.17.3 with AWS provider 6.75.0; the `random` example above was run for real.
+
+You still encrypt the state and lock down the bucket. State holds plenty of other sensitive details (resource IDs, endpoints, IAM ARNs), and not every resource has write-only arguments yet.
+
+---
+
 ## Better patterns for secrets
+
+These patterns are older and work with every resource, but each one still puts the secret into state. Use them when the resource has no write-only (`_wo`) argument, and keep the state encrypted.
 
 ### Pattern 1: reference secrets at apply time via data sources
 
@@ -228,7 +415,7 @@ resource "aws_db_instance" "app" {
 }
 ```
 
-> **Honest caveat:** the value you read still gets written into state (the diary sees it). This pattern keeps the secret out of your *code and Git*, which is a big win - but it is **not** a substitute for encrypting state. Do both.
+> **Honest caveat:** the value you read with a `data` source still gets written into state (the diary sees it), and so does the `password` argument. This pattern keeps the secret out of your *code and Git*, which is a big win - but it is **not** a substitute for encrypting state. Do both. Where the resource has a write-only argument (`password_wo`), prefer the ephemeral version from the section above, which keeps the secret out of state too.
 
 ### Pattern 2: generate a secret and store it safely
 
@@ -251,7 +438,7 @@ resource "aws_secretsmanager_secret_version" "db" {
 }
 ```
 
-> Both `random_password.db.result` and the secret version land in state in plain text. Same rule: encrypt state, restrict access.
+> Both `random_password.db.result` and the secret version land in state in plain text. Same rule: encrypt state, restrict access. The ephemeral version (`ephemeral "random_password"` + `secret_string_wo`) shown above avoids this.
 
 ### Pattern 3: inject secrets via environment variables in CI
 
@@ -276,17 +463,32 @@ This beats a committed `secrets.tfvars`, because nothing sensitive lives in the 
 
 ## Never commit these
 
-Some files must never reach Git. Recap the `.gitignore` from Day 1 and keep it strict:
+Some files must never reach Git. This is the `.gitignore` the course repo uses:
 
 ```
-# Terraform
+# Terraform working files and state: never commit these
+.terraform/
 *.tfstate
 *.tfstate.*
-.terraform/
-.terraform.lock.hcl   # optional to commit; never commit provider caches
-*.tfvars              # if they hold secrets
 crash.log
+crash.*.log
+
+# Saved plan files can contain secret values in readable form
+tfplan
+*.tfplan
+
+# CLI config files can hold API tokens
+.terraformrc
+terraform.rc
+
+# Secret variable files (ordinary per-environment .tfvars ARE committed, Day 11)
+secret.tfvars
+secrets.tfvars
+*.secret.tfvars
+*.auto.tfvars
 ```
+
+Note what is **not** in it: `.terraform.lock.hcl`. Commit the lock file. It records the exact provider versions and checksums, so your teammates and your CI pipeline install the same providers you tested with (Day 2). `terraform init` itself says so when it creates the file: "Include this file in your version control repository so that Terraform can guarantee to make the same selections by default when you run "terraform init" in the future."
 
 | Do | Do not |
 |---|---|
@@ -299,7 +501,7 @@ crash.log
 To stop accidents automatically, add a guard that scans commits for secrets:
 
 - **git-secrets** - hooks that reject a commit if it matches AWS key patterns.
-- **pre-commit** - a framework to run `detect-secrets`, `tfsec`, and formatters on every commit.
+- **pre-commit** - a framework to run `detect-secrets`, `trivy config`, and formatters on every commit.
 
 ```bash
 # Example: block AWS keys before they ever get committed
@@ -311,14 +513,14 @@ git secrets --register-aws
 
 ## Secure resource configuration (defense in depth)
 
-Keeping secrets safe is only half the job. The resources you build must be hardened too. These are exactly the checks the scanners from Day 13 (tfsec, trivy, checkov) flag.
+Keeping secrets safe is only half the job. The resources you build must be hardened too. These are exactly the checks the scanners from Day 13 (Trivy, Checkov) flag. (`tfsec` is deprecated; its maintainers point users to `trivy config`.)
 
 ```mermaid
 flowchart LR
     A["Auth: IAM roles / OIDC<br/>least privilege"] --> B["State: encrypted<br/>bucket locked down"]
     B --> C["Secrets: read from<br/>Secrets Manager / SSM"]
     C --> D["Resources: encrypt +<br/>tight security groups"]
-    D --> E["Scanners: tfsec / trivy /<br/>checkov catch mistakes"]
+    D --> E["Scanners: trivy /<br/>checkov catch mistakes"]
     style A fill:#e3f2fd,stroke:#1565c0
     style B fill:#fff3e0,stroke:#e65100
     style C fill:#f3e5f5,stroke:#6a1b9a
@@ -379,7 +581,7 @@ Same rule as always: this masks the terminal, not the state file.
 
 ## A concise secure example
 
-Pulling it together: an RDS instance whose password comes from Secrets Manager (never hardcoded), a locked-down security group, encryption on, and a fresh AMI lookup for the app server - no hardcoded AMI.
+Pulling it together: an RDS instance whose password comes from Secrets Manager as an ephemeral value through `password_wo` (never hardcoded, never in state), a locked-down security group, encryption on, and a fresh AMI lookup for the app server - no hardcoded AMI.
 
 ```hcl
 provider "aws" {
@@ -398,13 +600,9 @@ data "aws_ami" "amazon_linux" {
   }
 }
 
-# Secret read at apply time - not written in code.
-data "aws_secretsmanager_secret" "db" {
-  name = "prod/app/db-password"
-}
-
-data "aws_secretsmanager_secret_version" "db" {
-  secret_id = data.aws_secretsmanager_secret.db.id
+# Secret read at apply time as an ephemeral value - not in code, not in state.
+ephemeral "aws_secretsmanager_secret_version" "db" {
+  secret_id = "prod/app/db-password"
 }
 
 resource "aws_security_group" "app" {
@@ -419,7 +617,7 @@ resource "aws_security_group" "db" {
     from_port       = 5432
     to_port         = 5432
     protocol        = "tcp"
-    security_groups = [aws_security_group.app.id]   # locked down
+    security_groups = [aws_security_group.app.id] # locked down
   }
   egress {
     from_port   = 0
@@ -433,7 +631,7 @@ resource "aws_instance" "app" {
   ami                    = data.aws_ami.amazon_linux.id
   instance_type          = "t3.micro"
   vpc_security_group_ids = [aws_security_group.app.id]
-  tags = { Name = "app-server" }
+  tags                   = { Name = "app-server" }
 }
 
 resource "aws_db_instance" "app" {
@@ -442,9 +640,10 @@ resource "aws_db_instance" "app" {
   instance_class         = "db.t3.micro"
   allocated_storage      = 20
   username               = "appadmin"
-  password               = data.aws_secretsmanager_secret_version.db.secret_string
+  password_wo            = ephemeral.aws_secretsmanager_secret_version.db.secret_string
+  password_wo_version    = 1 # bump to 2 after rotating the secret
   vpc_security_group_ids = [aws_security_group.db.id]
-  storage_encrypted      = true                    # encrypt at rest
+  storage_encrypted      = true # encrypt at rest
   skip_final_snapshot    = true
 }
 
@@ -453,7 +652,7 @@ output "db_endpoint" {
 }
 ```
 
-Every secret in this file is read, never written. Every resource is encrypted and scoped. This is the pattern a scanner passes and an interviewer wants to hear.
+Every secret in this file is read at apply time and never written to state. Every resource is encrypted and scoped. This is the pattern a scanner passes and an interviewer wants to hear.
 
 ---
 
@@ -464,7 +663,10 @@ Every secret in this file is read, never written. Every resource is encrypted an
 3. **Committing `*.tfstate` or `secrets.tfvars`.** State can contain secrets; tfvars often do. `.gitignore` them and add git-secrets/pre-commit.
 4. **Giving Terraform `AdministratorAccess`.** Scope to least privilege so a leak or bad apply cannot touch everything.
 5. **Leaving `0.0.0.0/0` on SSH or DB ports.** Restrict to known CIDRs or a source security group.
-6. **Forgetting to encrypt RDS/EBS/S3.** Set `storage_encrypted`/`encrypted`/SSE. Let tfsec/trivy/checkov catch what you miss.
+6. **Forgetting to encrypt RDS/EBS/S3.** Set `storage_encrypted`/`encrypted`/SSE. Let `trivy config .` or Checkov catch what you miss.
+7. **Reading a secret with a `data` source when the resource has a `_wo` argument.** The data source copies the secret into state. Use the `ephemeral` version and the write-only argument, or `manage_master_user_password` for RDS.
+8. **Changing a write-only secret without bumping its `_wo_version`.** Terraform cannot see the new value, so nothing happens. Change the version number to make the provider send it.
+9. **Ignoring `.terraform.lock.hcl`.** Commit it, so everyone installs the same provider versions.
 
 ---
 
@@ -500,24 +702,37 @@ aws secretsmanager delete-secret --secret-id prod/app/db-password --force-delete
 
 **Success check:** the password never appears in your `.tf` files, it is masked in `plan`/`apply`, and step 4 shows it plainly in state - which is exactly why you encrypted the state bucket.
 
+**Part 2: keep it out of state (free, no cloud).** Run the `random_password` versus `ephemeral "random_password"` example from "See it with your own eyes" above. Then:
+
+```bash
+terraform state list                         # only random_password.stored
+grep -c temporary terraform.tfstate          # 0: the ephemeral one is not in the file
+```
+
+Now change the `password` line of your Part 1 database to the write-only pair from this lesson (`password_wo` fed by `ephemeral "aws_secretsmanager_secret_version"`, plus `password_wo_version = 1`) and run `terraform validate`. If you are still running the database from Part 1, run `terraform plan` too and read what it wants to change, before deciding whether to apply.
+
 ---
 
 ## Quick Self-Check
 
 1. Does `sensitive = true` encrypt the value in the state file? What does it actually do?
 2. Rank these by safety for authenticating Terraform: hardcoded keys in `.tf`, IAM instance role, shared credentials file.
-3. How do you give an RDS instance a password without writing that password in your `.tf` files?
+3. How do you give an RDS instance a password without writing that password in your `.tf` files, and how do you keep it out of state as well?
 4. Name three things that must never be committed to Git in a Terraform project.
 5. Why is `0.0.0.0/0` on port 22 a problem, and what should you do instead?
+6. What is the difference between `data "aws_secretsmanager_secret_version"` and `ephemeral "aws_secretsmanager_secret_version"`?
+7. You use `password_wo` on an RDS instance and need to rotate the password. What do you change, and why is that needed?
 
 <details>
 <summary>Answers</summary>
 
 1. No. It only masks the value in CLI output (`plan`, `apply`, console). The value is still stored in `terraform.tfstate` in plain text, so you must encrypt state and restrict who can read it.
 2. Safest: IAM instance role (temporary, auto-rotating, nothing to leak). Then shared credentials file (long-lived but on disk, not in the repo). Worst: hardcoded keys in `.tf` (in code and Git history forever).
-3. Store the password in Secrets Manager (or SSM Parameter Store), then read it with a `data "aws_secretsmanager_secret_version"` (or `data "aws_ssm_parameter"` with `with_decryption = true`) and pass that into the `password` argument. It stays out of your code - but still lands in state, so encrypt state too.
-4. Any of: `*.tfstate` / `*.tfstate.*`, `.terraform/`, and `*.tfvars` that hold secrets (plus any hardcoded credentials).
+3. Store the password in Secrets Manager (or SSM Parameter Store), then read it with a `data "aws_secretsmanager_secret_version"` (or `data "aws_ssm_parameter"` with `with_decryption = true`) and pass that into the `password` argument. It stays out of your code - but still lands in state, so encrypt state too. To keep it out of state as well (Terraform 1.11+), read it with `ephemeral "aws_secretsmanager_secret_version"` and pass it to the write-only `password_wo` argument with a `password_wo_version`, or set `manage_master_user_password = true` and let RDS create and store the password in Secrets Manager.
+4. Any of: `*.tfstate` / `*.tfstate.*`, `.terraform/`, saved plan files (`tfplan`), and `.tfvars` files that hold secrets (plus any hardcoded credentials). The `.terraform.lock.hcl` file, by contrast, **should** be committed.
 5. It opens SSH to the entire internet, so bots can attempt to break in. Restrict ingress to known CIDR ranges (like your office/VPN) or to a specific source security group.
+6. The `data` source reads the secret and stores it in state. The `ephemeral` resource (Terraform 1.10+) reads it fresh in each run and never stores it, so it can only be passed to places that also do not store it, such as write-only arguments.
+7. Update the secret, then increase `password_wo_version` (for example from 1 to 2). Terraform does not store the write-only value, so it cannot notice a change; the stored version number is what tells it to send the new password.
 </details>
 
 ---
@@ -527,7 +742,9 @@ aws secretsmanager delete-secret --secret-id prod/app/db-password --force-delete
 - The safest credential is one that is not a stored key - use IAM roles on AWS compute and OIDC in CI; for local dev use `aws configure` or env vars, never keys in code.
 - Give the Terraform identity least privilege, not `AdministratorAccess`.
 - `sensitive = true` masks CLI output only - it does **not** encrypt state. Secrets sit in `terraform.tfstate` in plain text, so encrypt state (S3 `encrypt = true` + KMS) and lock down the bucket.
-- Prefer reading secrets from Secrets Manager / SSM via `data` sources over hardcoding; generate with `random_password` and store in Secrets Manager; inject via `TF_VAR_*` in CI. All of these still touch state - so encrypt it.
-- Harden resources (encrypt RDS/EBS/S3, tight security groups, no `0.0.0.0/0` on SSH) and let tfsec/trivy/checkov catch mistakes.
+- Best: keep secrets out of state entirely. Use `ephemeral` resources (1.10+) to read or generate them and write-only arguments such as `password_wo` and `secret_string_wo` (1.11+) to deliver them, rotating by bumping the `_wo_version`. For RDS, `manage_master_user_password = true` lets AWS own the password.
+- Where a resource has no write-only argument, read secrets from Secrets Manager / SSM via `data` sources or inject via `TF_VAR_*` in CI rather than hardcoding. These still touch state - so encrypt it.
+- Commit `.terraform.lock.hcl`; never commit state, plan files or secret tfvars.
+- Harden resources (encrypt RDS/EBS/S3, tight security groups, no `0.0.0.0/0` on SSH) and let Trivy or Checkov catch mistakes.
 
 **Next up ->** [Day 17 - Capstone Project](../day17-capstone/notes.md)

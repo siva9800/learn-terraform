@@ -33,3 +33,8 @@ output "ssh_command_frontend" {
   description = "SSH command for frontend"
   value       = "ssh -i ${var.key_name}.pem ec2-user@${module.frontend.public_ip}"
 }
+
+output "rds_master_password_secret_arn" {
+  description = "Secrets Manager secret that holds the RDS master password"
+  value       = module.rds.master_user_secret_arn
+}

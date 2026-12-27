@@ -213,7 +213,7 @@ aws_instance.web[*].private_ip
 
 ## Built-in functions
 
-Terraform ships with a large standard library. You never define your own - you compose these. Grouped by job:
+Terraform ships with a large standard library. You cannot write your own functions in HCL; you compose these built-in ones (and, since Terraform 1.8, a few that providers ship, covered at the end of this section). Grouped by job:
 
 ### String
 
@@ -286,6 +286,38 @@ Terraform ships with a large standard library. You never define your own - you c
 | `sha256` | hash a string | `sha256("hi")` -> `"8f43..."` |
 
 > `timestamp()` and `uuid()` change on every run, so they force resource updates. Use them sparingly (or with `ignore_changes`).
+
+### Provider-defined functions (Terraform 1.8+)
+
+Since Terraform 1.8, a **provider** can ship its own functions, on top of the built-in ones. You call them with a longer name that says which provider they come from:
+
+```
+provider::<provider name>::<function name>(...)
+```
+
+Think of the built-in functions as the tools that come with the house, and provider functions as a specialist toolkit that the AWS "contractor" brings along. The AWS provider (6.75.0, checked 27 December 2026) ships these:
+
+| Function | Purpose |
+|---|---|
+| `provider::aws::arn_parse` | split an ARN into its parts (account, service, region, resource) |
+| `provider::aws::arn_build` | build an ARN from parts |
+| `provider::aws::trim_iam_role_path` | remove the path part from an IAM role ARN, for services that want role ARNs without a path |
+| `provider::aws::user_agent` | format a user-agent entry for the provider's `user_agent` setting |
+
+Real `terraform console` output, in a folder whose `required_providers` includes `hashicorp/aws ~> 6.0` (after `terraform init`):
+
+```
+> provider::aws::arn_parse("arn:aws:iam::123456789012:role/app-role")
+{
+  "account_id" = "123456789012"
+  "partition" = "aws"
+  "region" = ""
+  "resource" = "role/app-role"
+  "service" = "iam"
+}
+```
+
+The `region` part is empty because IAM is a global service, so IAM ARNs have no region. Provider functions run on your machine; this one does not call AWS and needs no credentials. You still cannot write functions of your own in HCL: when you need reusable logic, use a `local` (Day 3) or a module (Day 10).
 
 ---
 
@@ -531,6 +563,7 @@ Now, at the `>` prompt, try each of these and predict the result first:
 3. What is the difference between `[for x in list : ...]` and `{for k, v in map : ...}`?
 4. You have `merge({env="dev", team="a"}, {env="prod"})`. What is the result and why?
 5. Name the function you would use to render a shell script with injected variables for EC2 user-data.
+6. You see `provider::aws::arn_parse(var.role_arn).account_id` in someone's code. Where does `arn_parse` come from, and what does the expression return?
 
 <details>
 <summary>Answers</summary>
@@ -540,6 +573,7 @@ Now, at the `>` prompt, try each of these and predict the result first:
 3. Square brackets produce a **list**; curly braces with `key => value` produce a **map**. The brackets decide the output type.
 4. `{env="prod", team="a"}` - `merge` layers left to right and later keys win, so the second map's `env="prod"` overrides `dev`, while `team` is kept.
 5. `templatefile(path, vars)` - it reads the template file and fills in the placeholders from the vars map.
+6. It is a provider-defined function shipped by the AWS provider (provider functions arrived in Terraform 1.8). It splits the ARN into parts, and `.account_id` picks out the 12-digit account ID.
 </details>
 
 ---
@@ -550,7 +584,7 @@ Now, at the `>` prompt, try each of these and predict the result first:
 - Reference values bare; use `${...}` only to embed them inside strings.
 - Operators (arithmetic, comparison, logical) and the ternary `cond ? a : b` drive per-environment decisions.
 - `for` expressions transform lists (`[ ]`) and maps (`{ => }`); splat `[*]` grabs one field from every element.
-- Built-in functions are grouped by job - string, collection, type/safety, numeric, encoding, date/hash - and you compose them, never write your own.
+- Built-in functions are grouped by job - string, collection, type/safety, numeric, encoding, date/hash - and you compose them; you cannot define functions in HCL. Since 1.8, providers can add their own, such as `provider::aws::arn_parse`.
 - The money functions: `lookup` (default-safe map access), `coalesce` (first real value), `try` (graceful fallback), `merge` (tag layering), `templatefile` (render scripts).
 - Prove any expression in `terraform console` before wiring it in.
 

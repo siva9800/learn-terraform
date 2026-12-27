@@ -51,7 +51,7 @@ This is the single most important idea in Terraform, so let us make it stick.
 | **Imperative** (step by step) | You give every instruction, in order | "Get dough. Spread sauce. Add cheese. Bake 12 minutes at 220 C." |
 | **Declarative** (describe the end result) | You describe what you want; the tool figures out the steps | "I want one large Margherita pizza." |
 
-Terraform is **declarative**. You do not tell it how to build a server step by step. You write "I want one t2.micro EC2 instance" and Terraform works out every API call needed to make that true. Even better: if the server already exists exactly as described, Terraform does nothing - it only changes what differs from your description.
+Terraform is **declarative**. You do not tell it how to build a server step by step. You write "I want one t3.micro EC2 instance" and Terraform works out every API call needed to make that true. Even better: if the server already exists exactly as described, Terraform does nothing - it only changes what differs from your description.
 
 ---
 
@@ -62,23 +62,41 @@ Terraform is not the only IaC tool, and interviewers like to hear that you know 
 | Tool | Scope | Style | Note |
 |---|---|---|---|
 | **Terraform** | Any cloud (AWS, Azure, GCP, and 1000+ providers) | Declarative | The industry standard for provisioning; cloud-agnostic |
+| OpenTofu | Any cloud (uses the same providers) | Declarative, same HCL | Open-source fork of Terraform (MPL-2.0 licence); command is `tofu` |
 | CloudFormation | AWS only | Declarative | AWS-native; locked to one cloud |
 | Pulumi | Any cloud | Declarative, in real languages (Python, TS) | Same idea, code instead of HCL |
 | Ansible | Config management | Procedural | Great for configuring servers, weaker for provisioning |
 
 > **One line for interviews:** Terraform *provisions* infrastructure (creates the servers/networks) declaratively and cloud-agnostically; tools like Ansible *configure* what runs on it.
 
+### Terraform, OpenTofu, and licences
+
+You will see the name OpenTofu in job posts and blog articles, so here is the short story.
+
+- **Terraform changed its licence.** From version 1.6.0 onwards, Terraform is released under the **Business Source License 1.1 (BSL)**, not an open-source licence. The licensor named in Terraform's `LICENSE` file is IBM. The licence lets you use Terraform in production, including at your job to manage your company's infrastructure. What it forbids is offering Terraform to others as a hosted or embedded product that competes with IBM's paid versions.
+- **OpenTofu is the open-source fork.** OpenTofu started from the last Terraform code that was still open source and continues it as a separate project under the open-source **MPL-2.0** licence. The latest release is 1.13.13 (22 December 2026, checked on its GitHub releases page on 27 December 2026).
+- **It feels almost the same.** OpenTofu reads the same `.tf` files and works with the same providers (for example `hashicorp/aws`). You type `tofu init`, `tofu plan`, `tofu apply` instead of `terraform ...`. It also has features Terraform does not, for example built-in encryption of the state file (since OpenTofu 1.7).
+- **They are drifting apart.** Each project now adds features on its own schedule. This course teaches Terraform. If you later use OpenTofu, check the OpenTofu docs before you assume a newer Terraform feature (for example the actions you meet on Day 9) exists there.
+
+Analogy: two restaurants that started from the same recipe book. The menus still overlap a lot, but each kitchen now adds its own dishes.
+
+> **One line for interviews:** "Terraform moved to the BSL licence at 1.6; OpenTofu is the MPL-licensed fork that stays open source. The HCL is mostly the same, but the two projects now add features separately."
+
 ---
 
 ## Installing Terraform
 
-Terraform is a single program. Install it, then check the version.
+Terraform is a single program. Install it, then check the version. The macOS and Linux commands below are copied from the official install page, [developer.hashicorp.com/terraform/install](https://developer.hashicorp.com/terraform/install) (checked 27 December 2026). If they ever differ, trust that page.
 
-**Windows (PowerShell, using Chocolatey):**
+**Windows:** the official page offers a binary download only.
+1. Download the AMD64 zip from the install page (most laptops; pick ARM64 only on an ARM Windows machine).
+2. Unzip it. Inside is one file, `terraform.exe`.
+3. Move `terraform.exe` into a folder of your choice (for example `C:\tools\terraform`) and add that folder to your `PATH` environment variable.
+4. Open a **new** PowerShell window and run:
 ```powershell
-choco install terraform
 terraform -version
 ```
+If you work inside WSL (Ubuntu on Windows), follow the Linux steps instead, inside WSL.
 
 **macOS (Homebrew):**
 ```bash
@@ -89,13 +107,15 @@ terraform -version
 
 **Linux (Ubuntu/Debian):**
 ```bash
-wget -O- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
-echo "deb [signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+wget -O - https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp-archive-keyring.gpg
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/usr/share/keyrings/hashicorp-archive-keyring.gpg] https://apt.releases.hashicorp.com $(grep -oP '(?<=UBUNTU_CODENAME=).*' /etc/os-release || lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
 sudo apt update && sudo apt install terraform
 terraform -version
 ```
 
-If `terraform -version` prints something like `Terraform v1.x.x`, you are ready.
+What the long `echo` line does: it adds HashiCorp's package repository to apt. `$(dpkg --print-architecture)` fills in your CPU type (amd64 or arm64), and the `grep ... /etc/os-release` part fills in your Ubuntu release name (for example `resolute` on Ubuntu 26.04), falling back to `lsb_release -cs` if that line is missing.
+
+If `terraform -version` prints `Terraform v1.17.3` or newer, you are ready. (1.17.3 was the latest stable release on 27 December 2026.)
 
 You also need **AWS credentials** so Terraform can talk to your account. The cleanest way for local work is the AWS CLI:
 ```bash
@@ -163,7 +183,7 @@ data "aws_ami" "amazon_linux" {
 # Describe the server we want
 resource "aws_instance" "my_first_server" {
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro" # free-tier eligible size
+  instance_type = "t3.micro" # a small, cheap size
 
   tags = {
     Name = "my-first-terraform-server"
@@ -177,7 +197,7 @@ Reading it block by block, in plain English:
 - `data "aws_ami" "amazon_linux" { ... }` - "Look up an existing thing." A `data` block reads information from AWS; it does not create anything. Here it finds the newest Amazon Linux image.
 - `resource "aws_instance" "my_first_server" { ... }` - "Create a virtual server." `aws_instance` is the resource type; `my_first_server` is your nickname for it, used only inside your own code (AWS never sees this name).
 - `ami` - the Amazon Machine Image: the operating-system template the server boots from.
-- `instance_type` - the size and power of the machine. `t2.micro` is small and free-tier friendly.
+- `instance_type` - the size and power of the machine. `t3.micro` is one of the small sizes AWS lists on its EC2 free tier page (older tutorials use `t2.micro`, which is not on that list). The free tier now works on credits, so check the [AWS free tier page](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/ec2-free-tier-usage.html) for what your own account gets, and always destroy lab servers when you finish.
 - `tags` - friendly labels. `Name` is what you see in the AWS console.
 
 ### Why you must not hardcode an AMI like `ami-0c55b159cbfafe1f0`
@@ -186,7 +206,21 @@ Older tutorials hardcode an AMI ID. Avoid it, because AMI IDs are:
 - **Region-specific** - the same ID does not exist in another region, so your code breaks the moment you switch regions.
 - **Time-sensitive** - Amazon retires and replaces images, so a hardcoded ID slowly goes stale and may stop working.
 
-The `data "aws_ami"` block above always finds the newest matching image in your chosen region, so your code works anywhere, forever. (An alternative is to store the AMI in a variable - covered on Day 3.)
+The `data "aws_ami"` block above finds the newest matching image in whatever region you choose, so the same code works in `us-east-1`, `eu-west-1`, or any other region. (An alternative is to store the AMI ID in a variable, one per region; variables arrive on Day 3.)
+
+### The catch: "newest" keeps changing
+
+"Find the newest image" is great on day one, but think about what happens a few weeks later. Amazon publishes updated Amazon Linux images regularly. The next time you run `terraform plan`, the `data` block finds a **newer** image with a **different** AMI ID. Your server was built from the old one, so Terraform sees a difference.
+
+An EC2 instance cannot swap its boot image in place. Changing `ami` means **replacing** the server: Terraform plans to destroy it and build a new one. On a lab server that is harmless. On a real server it means the old machine, and anything stored on its disk, is gone.
+
+Analogy: you asked a shop for "the latest model of this phone". Next month a newer model comes out, and the shop offers to take your phone away and hand you the new one. Fine if you wanted that, a shock if you did not.
+
+So when you read a plan, watch for this line on an instance you did not mean to touch:
+```
+  # aws_instance.my_first_server must be replaced
+```
+with the `ami` value changing from one ID to another underneath it. Day 9 shows the two standard fixes: tell Terraform to ignore AMI changes on a running server (`ignore_changes = [ami]`), or pin the AMI ID in a variable and change it on purpose when you want to upgrade.
 
 ---
 
@@ -197,8 +231,10 @@ The `data "aws_ami"` block above always finds the newest matching image in your 
    *.tfstate
    *.tfstate.*
    .terraform/
-   *.tfvars
+   secrets.tfvars
+   *.secret.tfvars
    ```
+   Ordinary `.tfvars` files (sizes, counts, names) are committed so teammates can review them (Day 11). Secret values go in a file Git ignores, or better, in environment variables (Day 16).
 2. **Hardcoding AWS access keys in `.tf` files.** Anyone who sees your code (or your Git history) now controls your account. Use `aws configure`, environment variables, or IAM roles instead (Day 16).
 3. **Forgetting `terraform init`.** Skipping it gives "provider not installed" errors. When in doubt, init.
 4. **Running `apply` without reading `plan`.** The plan tells you what will be created, changed, or destroyed. Skipping it is how people accidentally delete production.
@@ -246,15 +282,19 @@ terraform destroy
 3. What does `terraform init` do, and how often do you run it?
 4. Why should you never hardcode an AMI ID like `ami-0c55b159cbfafe1f0`?
 5. Name one thing that must be kept out of Git, and why.
+6. What is OpenTofu, and how is its licence different from Terraform's?
+7. Your server was built from `data.aws_ami.amazon_linux.id` a month ago. Today `terraform plan` says the server "must be replaced", and you changed nothing. What most likely happened?
 
 <details>
 <summary>Answers</summary>
 
 1. Defining and managing your infrastructure in text files that a tool turns into real resources, repeatably.
-2. Declarative - you describe the end result ("one Margherita pizza" / "one t2.micro server") and Terraform figures out the steps.
+2. Declarative - you describe the end result ("one Margherita pizza" / "one t3.micro server") and Terraform figures out the steps.
 3. It downloads the providers (and modules) your code needs; run it once per project and again whenever you add a new provider or module.
 4. AMI IDs are region-specific and get retired over time, so hardcoding one makes your code fragile and non-portable. Use a `data "aws_ami"` lookup or a variable.
-5. `*.tfstate` files (may contain secrets) and any credentials/`*.tfvars` - they are sensitive and must never be public.
+5. `*.tfstate` files (may contain secrets) and any credentials or secret `.tfvars` files: they are sensitive and must never be public.
+6. OpenTofu is an open-source fork of Terraform. It uses the MPL-2.0 licence; Terraform 1.6.0 and later use the Business Source License (BSL 1.1), which allows production use but not offering Terraform as a competing hosted or embedded product. The HCL is mostly the same, and you run `tofu` instead of `terraform`.
+7. Amazon published a newer image, so the `data` lookup now returns a different AMI ID. Changing `ami` forces a new instance, so Terraform plans to replace the server. Fix it with `ignore_changes = [ami]` or a pinned AMI variable (Day 9).
 </details>
 
 ---
@@ -264,7 +304,8 @@ terraform destroy
 - IaC means describing your infrastructure in text; a tool builds it identically every time (your IKEA instruction sheet).
 - Terraform is declarative - you order the pizza, you do not cook it - and cloud-agnostic.
 - The core loop is Write, init, plan, apply, destroy, with `fmt` and `validate` to stay clean.
-- A `resource` block creates things; a `data` block looks things up (use it to fetch a fresh AMI instead of hardcoding).
+- A `resource` block creates things; a `data` block looks things up (use it to fetch a fresh AMI instead of hardcoding). Remember the catch: when the newest AMI changes, Terraform wants to replace the server (fixes on Day 9).
+- OpenTofu is the MPL-licensed open-source fork of Terraform; Terraform itself is under the BSL licence since 1.6.
 - Keep state files and secrets out of Git.
 
 **Next up ->** [Day 2 - HCL, Resources, and Dependencies](../day02-hcl-resources/notes.md)

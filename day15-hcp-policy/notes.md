@@ -1,12 +1,12 @@
 # Day 15 - HCP Terraform and Policy as Code
 
-> **Goal:** understand HCP Terraform (formerly Terraform Cloud) - HashiCorp's managed platform that stores state, runs plan/apply remotely, and enforces governance - and learn Policy as Code (Sentinel and OPA/Rego) so that bad infrastructure is blocked automatically before it is ever applied.
+> **Goal:** understand HCP Terraform (formerly Terraform Cloud) - HashiCorp's managed platform that stores state, runs plan/apply remotely, and enforces governance - and learn Policy as Code (Sentinel, OPA/Rego, and the newer HCL-based Terraform Policy) so that bad infrastructure is blocked automatically before it is ever applied. You also meet Terraform Stacks, HCP Terraform's way to roll one configuration out to many environments.
 
 ---
 
 ## What problem does this solve?
 
-On Day 5 and Day 14 you built the "do-it-yourself" backend: state in an S3 bucket, locking in DynamoDB, and plan/apply driven by GitHub Actions. That works, and plenty of serious teams run exactly that.
+On Day 5 and Day 14 you built the "do-it-yourself" backend: state in an S3 bucket, locking with an S3 lock file (`use_lockfile`), and plan/apply driven by GitHub Actions. That works, and plenty of serious teams run exactly that.
 
 But as a team grows, cracks appear:
 
@@ -32,7 +32,9 @@ By the end of Day 15 you will be able to:
 - Set up both run workflows: VCS-driven and CLI-driven (the `cloud {}` block).
 - Use variable sets to share credentials and variables across workspaces.
 - Explain the private module registry, cost estimation, and automatic policy checks.
-- Write an illustrative Sentinel policy and a tiny OPA/Rego policy.
+- Write an illustrative Sentinel policy and a tiny OPA/Rego policy, and read a Terraform Policy written in HCL.
+- Explain what Terraform Stacks are and when they help.
+- Explain how HCP Terraform is priced (per managed resource) and what the free tier includes.
 - Choose between HCP and DIY for a given team, and defend the tradeoff.
 
 ---
@@ -56,7 +58,7 @@ HCP runs the building; Policy as Code inspects every blueprint before a single b
 | Capability | What it means | DIY equivalent you built |
 |---|---|---|
 | **Remote state storage** | State lives in HCP, encrypted, versioned | S3 bucket (Day 5) |
-| **Automatic state locking** | Locked during every run, no extra service | DynamoDB table (Day 5) |
+| **Automatic state locking** | Locked during every run, no extra service | S3 lock file, `use_lockfile = true` (Day 5) |
 | **Remote runs** | plan/apply execute on HCP's runners, not your laptop | GitHub Actions runners (Day 14) |
 | **Run history and audit** | Every plan/apply, who and when, kept and searchable | Digging through CI logs |
 | **RBAC (teams and permissions)** | Fine-grained "who can apply prod" | AWS IAM + branch protection, hand-rolled |
@@ -193,7 +195,7 @@ This is the "central secure office" from the analogy: credentials live in HCP, n
 
 ## Private module registry
 
-On Day 12 you learned modules. HCP gives your organisation a **private module registry**: publish `terraform-aws-vpc`, `terraform-aws-eks`, etc. internally, versioned, with docs, and every team consumes them the same way they consume public modules:
+On Day 10 you learned modules. HCP gives your organisation a **private module registry**: publish `terraform-aws-vpc`, `terraform-aws-eks`, etc. internally, versioned, with docs, and every team consumes them the same way they consume public modules:
 
 ```hcl
 module "vpc" {
@@ -325,16 +327,84 @@ If any `deny` fires, Conftest exits non-zero and your pipeline stops before appl
 
 ---
 
+## Terraform Policy: policies written in HCL (Terraform 1.17)
+
+Sentinel is its own language and Rego is another. In 2026 HashiCorp added a third option: **Terraform Policy**, where the policies are written in HCL, the same language as your Terraform code. Terraform 1.17.0 (October 2026) made it generally available: the `-policies` flag on `terraform plan`, `apply` and `query` no longer needs an experimental build. The policy framework has its own version number (v0.5.x in December 2026) and its own CLI, `tfpolicy`, for validating and testing policies.
+
+Here is an example from the Terraform Policy docs, saved as `policies/prevent_downsize.policy.hcl`. It blocks any change that shrinks an EBS disk, because shrinking a disk can lose data:
+
+```hcl
+policy {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = ">= 6.0.0, < 7.0.0"
+    }
+  }
+}
+
+resource_policy "aws_ebs_volume" "prevent_downsize" {
+  operations = ["update"]
+
+  enforce {
+    condition     = attrs.size >= prior_attrs.size
+    error_message = "EBS volume size cannot be reduced from ${prior_attrs.size}GB to ${attrs.size}GB. Downsizing volumes can cause data loss."
+  }
+}
+```
+
+Read it like a Terraform `validation` block:
+
+- `policy { required_providers { ... } }` says which provider's resource types the policy knows about.
+- `resource_policy "aws_ebs_volume" "prevent_downsize"` applies to every `aws_ebs_volume` in the plan. `operations = ["update"]` limits it to changes of existing volumes.
+- `attrs` is the planned value, `prior_attrs` is the current value. If `condition` is false, the run gets `error_message`.
+
+The commands from the docs:
+
+```bash
+tfpolicy validate --policies=policies/prevent_downsize.policy.hcl          # syntax check
+tfpolicy test --policies=policies/prevent_downsize.policy.hcl \
+              --tests=tests/prevent_downsize.policytest.hcl                 # policy unit tests
+terraform plan -policies=./policies                                         # evaluate during a plan
+```
+
+What we found when we tried it on 27 Dec 2026 (Terraform 1.17.3, `tfpolicy` 0.5.0): `tfpolicy validate` worked on a laptop. `terraform plan -policies=./policies` needs the separate `tfpolicy-plugin` program on your `PATH`, and even with it, a plan with no HCP Terraform login stopped with `entitlement check failed: client did not supply entitlement information`. The downloaded binaries also ship with an evaluation licence. So in practice Terraform Policy is used through HCP Terraform or Terraform Enterprise, where policy sets are attached to workspaces like Sentinel and OPA policies are.
+
+| | Sentinel | OPA / Rego + Conftest | Terraform Policy |
+|---|---|---|---|
+| Language | Sentinel (its own) | Rego | HCL |
+| Runs where | HCP Terraform / Enterprise | Anywhere (any CI) | HCP Terraform / Enterprise; CLI `-policies` with an entitlement |
+| Good for | Existing HCP shops | DIY pipelines, no vendor lock-in | Teams that want policies in the same language as their code |
+
+For a DIY pipeline (Day 14), OPA + Conftest is still the free, portable choice.
+
+---
+
+## Terraform Stacks: one configuration, many deployments
+
+On Day 11 you copied a small root module into `environments/dev` and `environments/prod`. **Stacks** are HCP Terraform's built-in answer to the same problem, at larger scale: one configuration rolled out to many environments, regions or accounts, with HCP Terraform coordinating the rollout.
+
+- You write **components** in a `<NAME>.tfcomponent.hcl` file. Each `component` block uses an ordinary Terraform module as its source and passes it `inputs`.
+- You write **deployments** in a `<NAME>.tfdeploy.hcl` file: for example `dev`, `prod-us`, `prod-eu`. Each deployment gets its own isolated state and its own input values.
+- HCP Terraform plans and applies each deployment, and **deployment groups** can auto-approve runs that meet rules you set (for example "dev applies without a human").
+- The `terraform stacks` subcommand in the normal Terraform CLI manages Stacks (the separate `terraform-stacks-cli` from the beta is deprecated).
+
+Think of a franchise kitchen: the recipe book (components) is written once at head office, and each branch (deployment) cooks from it with its own local supplies (inputs). Head office decides which branches get a recipe change first.
+
+Limits worth knowing from the Stacks docs: up to 20 deployments and 100 components per Stack, and up to 10,000 resources per Stack. Stacks are generally available in HCP Terraform, and since GA their resources count toward billable managed resources. Stacks only run in HCP Terraform; for the DIY S3 + Actions setup, the Day 11 folder-per-environment pattern is still the answer.
+
+---
+
 ## When to choose HCP vs DIY (S3 + Actions)
 
 There is no universally correct answer; know the tradeoffs.
 
-| Concern | HCP Terraform | DIY (S3 + DynamoDB + Actions) |
+| Concern | HCP Terraform | DIY (S3 + Actions) |
 |---|---|---|
 | **State storage** | Managed, encrypted, versioned | S3 bucket you manage |
-| **Locking** | Built in, automatic | DynamoDB table you manage |
+| **Locking** | Built in, automatic | S3 lock file (`use_lockfile = true`), one line of config |
 | **RBAC** | Fine-grained teams/projects UI | Hand-rolled via IAM + branch rules |
-| **Cost** | Free tier, then per-user/per-run pricing | Pay only cents for S3/DynamoDB |
+| **Cost** | Free up to 500 managed resources, then a price **per managed resource per month** | Pay only cents for S3 storage and requests |
 | **Policy** | Sentinel/OPA built in | Bolt on OPA/Conftest yourself |
 | **Runs** | Remote runners + UI + history | Your CI runners + CI logs |
 | **Setup effort** | Low - sign up and connect | Higher - you assemble every piece |
@@ -342,7 +412,21 @@ There is no universally correct answer; know the tradeoffs.
 
 Rule of thumb: **small team or learning -> DIY is cheap and educational. Large org needing governance, audit, and RBAC -> HCP earns its keep.**
 
-> **Honest note:** HCP has a genuinely usable free tier (small teams, limited resources). Large orgs pay real money. Many strong teams deliberately stay DIY - S3 + GitHub Actions + OPA/Conftest gives you most of the governance at near-zero cost, in exchange for more assembly and maintenance. Both are valid, mature choices. In an interview, do not say one is "better" - say what you would pick for *this* team and why.
+### How HCP Terraform is priced (checked 27 Dec 2026)
+
+HCP Terraform does **not** charge per user or per run. It charges for **managed resources**: each resource in state (an EC2 instance, a security group, a bucket) counts. The pricing page (hashicorp.com/en/pricing, now branded "IBM HCP Terraform") lists:
+
+| Plan | Price per managed resource per month |
+|---|---|
+| Essentials | $0.10 |
+| Standard | $0.47 |
+| Premium | $0.99 |
+
+The **Free** tier covers up to 500 managed resources with unlimited users, and includes SSO and Sentinel/OPA policy checks (HashiCorp blog, 17 Dec 2025). The older "legacy Free plan" reached end of life on 31 Mar 2026, so tutorials that describe a free plan with a 5-user limit are out of date. Resources managed by Stacks count toward the same total.
+
+A quick feel for the numbers: 2,000 managed resources at the listed Standard starting rate is about 2,000 x $0.47 = $940 a month. The same state in your own S3 bucket costs cents. What you pay HCP for is the run platform, RBAC, audit history and policy engine, not the storage.
+
+> **Honest note:** HCP has a genuinely usable free tier (500 managed resources). Large orgs pay real money. Many strong teams deliberately stay DIY - S3 + GitHub Actions + OPA/Conftest gives you most of the governance at near-zero cost, in exchange for more assembly and maintenance. Both are valid, mature choices. In an interview, do not say one is "better" - say what you would pick for *this* team and why.
 
 ---
 
@@ -417,6 +501,9 @@ conftest test tfplan.json --policy policy/
 3. Show the block you add to run remotely in a specific HCP workspace via the CLI-driven workflow.
 4. Name the three Sentinel enforcement levels and what each does on failure.
 5. Give one reason a team might deliberately stay DIY (S3 + Actions) instead of adopting HCP.
+6. What is HCP Terraform's billing unit, and how big is the free tier?
+7. How is a Terraform Policy different from a Sentinel policy, and what do `attrs` and `prior_attrs` mean in one?
+8. In Terraform Stacks, what is the difference between a component and a deployment?
 
 <details>
 <summary>Answers</summary>
@@ -433,7 +520,10 @@ conftest test tfplan.json --policy policy/
    }
    ```
 4. **advisory** = warn only, apply proceeds; **soft-mandatory** = block but an admin can override; **hard-mandatory** = block with no override.
-5. Cost (DIY is near-free vs per-user HCP pricing), avoiding platform lock-in, or wanting full control - you can still get governance with OPA/Conftest in your own pipeline.
+5. Cost (DIY is near-free vs HCP pricing per managed resource per month above the 500-resource free tier), avoiding platform lock-in, or wanting full control - you can still get governance with OPA/Conftest in your own pipeline.
+6. Managed resources: paid tiers charge per resource in state per month (Essentials $0.10, Standard $0.47, Premium $0.99 starting prices on 27 Dec 2026). The free tier covers 500 managed resources with unlimited users.
+7. Terraform Policy is written in HCL, the same language as Terraform code, instead of Sentinel's own language. `attrs` is the planned (new) value of the resource and `prior_attrs` the current value, so a policy can compare before and after. The CLI `-policies` flag is GA since Terraform 1.17.0.
+8. A component (in `.tfcomponent.hcl`) is one module plus its inputs, written once. A deployment (in `.tfdeploy.hcl`) is one copy of all the components for a target such as `dev` or `prod-eu`, with its own inputs and its own state.
 </details>
 
 ---
@@ -445,6 +535,8 @@ conftest test tfplan.json --policy policy/
 - Two run workflows: **VCS-driven** (PR = speculative plan, merge = apply) and **CLI-driven** (the `cloud {}` block, local commands executing remotely).
 - **Variable sets** centralise credentials; the **private module registry** shares blessed modules org-wide.
 - **Policy as Code** enforces rules on every plan (plan -> policy check -> apply). **Sentinel** (advisory / soft-mandatory / hard-mandatory) is HashiCorp's language; **OPA/Rego** with **Conftest** is the open-source alternative that works in any pipeline.
+- **Terraform Policy** (GA in Terraform 1.17.0) writes policies in HCL; use it through HCP Terraform. **Stacks** roll one component configuration out to many deployments in HCP Terraform.
+- HCP Terraform is priced **per managed resource per month**, with a 500-resource free tier.
 - **HCP vs DIY** is a real tradeoff: HCP for governance/audit at scale, DIY (S3 + Actions + OPA) for cheap, low-lock-in control. Both are valid - know why you would pick each.
 
 **Next up ->** [Day 16 - Security and Secrets](../day16-security-secrets/notes.md)

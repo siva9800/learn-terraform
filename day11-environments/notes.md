@@ -180,6 +180,8 @@ The trick that makes directory-per-environment sane is **not** repeating your in
 
 That way a bug fix or a new feature goes into the module once, and every environment picks it up on its next apply. The tfvars stay tiny.
 
+**Commit these per-environment tfvars files to Git.** `dev.tfvars` and `prod.tfvars` hold sizes, counts and names, not secrets, and reviewers need to see them: a pull request that changes `instance_count = 5` to `50` in `prod.tfvars` is exactly the kind of change a teammate should check. Secrets never go in these files. Pass them with `TF_VAR_*` environment variables or read them from a secrets manager (Day 16). This course's `.gitignore` follows that rule: it ignores state, plan files and files named `secrets.tfvars` or `*.secret.tfvars` (plus `*.auto.tfvars`, which load automatically and are kept for personal local overrides), but not ordinary `.tfvars` files.
+
 > **Terragrunt (one paragraph, no deep-dive):** the directory-per-environment pattern does create repeated backend and provider blocks across folders. [Terragrunt](https://terragrunt.gruntwork.io/) is a popular third-party wrapper around Terraform that generates that boilerplate for you and keeps backends DRY, so your per-environment files shrink to almost nothing. It is not part of Terraform itself and you do not need it to start - plain directory-per-environment works fine. Reach for Terragrunt only once the repetition genuinely hurts.
 
 ---
@@ -296,10 +298,21 @@ resource "aws_instance" "app" {
 **`environments/dev/main.tf`**
 ```hcl
 terraform {
+  required_version = ">= 1.11"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+
   backend "s3" {
-    bucket = "mycompany-tfstate-dev"
-    key    = "app/terraform.tfstate"
-    region = "us-east-1"
+    bucket       = "mycompany-tfstate-dev"
+    key          = "app/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true # encrypt the state file at rest
+    use_lockfile = true # S3 native locking (Day 5)
   }
 }
 
@@ -317,6 +330,24 @@ module "app" {
 }
 ```
 
+**`environments/dev/variables.tf`** (the root module must declare every `var.` it uses; copy the same file into `environments/prod/`)
+```hcl
+variable "environment" {
+  type        = string
+  description = "Environment name (dev/staging/prod)"
+}
+
+variable "instance_type" {
+  type        = string
+  description = "EC2 size for this environment"
+}
+
+variable "instance_count" {
+  type        = number
+  description = "How many app servers to run"
+}
+```
+
 **`environments/dev/dev.tfvars`**
 ```hcl
 environment    = "dev"
@@ -327,11 +358,22 @@ instance_count = 1
 **`environments/prod/main.tf`**
 ```hcl
 terraform {
+  required_version = ">= 1.11"
+
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+
   backend "s3" {
     # A DIFFERENT bucket - prod state is fully isolated from dev.
-    bucket = "mycompany-tfstate-prod"
-    key    = "app/terraform.tfstate"
-    region = "us-east-1"
+    bucket       = "mycompany-tfstate-prod"
+    key          = "app/terraform.tfstate"
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
   }
 }
 
@@ -381,8 +423,9 @@ mkdir -p modules/app environments/dev environments/prod
 
 # 2. Fill in the files from the "realistic example" section:
 #    - modules/app/{variables.tf,main.tf}
-#    - environments/dev/{main.tf,dev.tfvars}
-#    - environments/prod/{main.tf,prod.tfvars}
+#    - environments/dev/{main.tf,variables.tf,dev.tfvars}
+#    - environments/prod/{main.tf,variables.tf,prod.tfvars}
+#    In each main.tf, change the bucket names to two S3 buckets you own.
 
 # 3. Bring up DEV
 cd environments/dev

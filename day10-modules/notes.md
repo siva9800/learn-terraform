@@ -30,6 +30,7 @@ By the end of Day 10 you will be able to:
 - **Compose** modules - feed one module's output into another's input.
 - Use `count` and `for_each` on a module block to stamp out N copies.
 - Pass a specific (aliased) provider into a module with `providers = { ... }`.
+- Design a clean module interface with `optional()` attributes, `deprecated` inputs and outputs, and typed outputs.
 - Apply module best practices used on real teams.
 
 ---
@@ -261,7 +262,7 @@ Building a production VPC by hand (subnets, route tables, NAT gateways, gateways
 ```hcl
 module "network" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.8.0" # pin the version - see below
+  version = "~> 6.9" # pin the version - see below
 
   name = "my-app-vpc"
   cidr = "10.0.0.0/16"
@@ -287,18 +288,140 @@ The Registry source is a short 3-part name: `<namespace>/<name>/<provider>` - he
 
 ## Version pinning and why it matters
 
-Notice `version = "~> 5.8.0"` above. **Never** call a Registry module without a version constraint.
+Notice `version = "~> 6.9"` above. **Never** call a Registry module without a version constraint.
 
 Without pinning, `terraform init` grabs the newest release. Tomorrow a new major version ships with breaking changes, and a teammate's `init` silently pulls it in - now the plan wants to destroy and recreate your NAT gateways. Pinning makes builds **reproducible**: the same code produces the same result next month.
 
 | Constraint | Meaning | Allows |
 |---|---|---|
-| `= 5.8.0` | Exactly this version | Nothing else |
-| `~> 5.8.0` | Pessimistic: patch updates only | `5.8.1`, `5.8.9`, not `5.9.0` |
-| `~> 5.8` | Minor updates within major 5 | `5.9.0`, `5.20.0`, not `6.0.0` |
-| `>= 5.8.0, < 6.0.0` | Explicit range | Anything up to (not including) 6.0 |
+| `= 6.9.0` | Exactly this version | Nothing else |
+| `~> 6.9.0` | Pessimistic: patch updates only | `6.9.1`, `6.9.9`, not `6.10.0` |
+| `~> 6.9` | Minor updates within major 6 | `6.10.0`, `6.20.0`, not `7.0.0` |
+| `>= 6.9.0, < 7.0.0` | Explicit range | Anything up to (not including) 7.0 |
 
-The common, sensible default is `~> 5.8` (or `~> 5.8.0` if you want to be strict): get bug fixes automatically, never get a surprise breaking major.
+The common, sensible default is `~> 6.9` (or `~> 6.9.0` if you want to be strict): get bug fixes automatically, never get a surprise breaking major.
+
+> In December 2026 the latest release of this VPC module is 6.9.0 (checked on registry.terraform.io on 27 Dec 2026), and it needs AWS provider 6.28 or newer. The course pins the provider to `~> 6.0`, and `terraform init` picks the newest 6.x release, which meets that need. When you start a new project, check the Registry page for the current version instead of copying the number from any tutorial, this one included.
+
+---
+
+## Designing the module's interface
+
+Once other people call your module, its variables and outputs become a **contract**. Think of the plug on a kettle: you can change the heating element inside as often as you like, but if you change the shape of the plug, every socket in the house stops working. Four language features help you keep the plug stable while the module grows.
+
+### `optional()` attributes: one object input, sensible defaults
+
+Instead of five separate disk variables, take one object and let callers fill in only what they care about. `optional(type, default)` marks an attribute the caller may leave out.
+
+```hcl
+# modules/ec2/variables.tf
+variable "root_volume" {
+  description = "Root disk settings. Callers can leave out any attribute."
+  type = object({
+    size_gb   = optional(number, 20)
+    type      = optional(string, "gp3")
+    encrypted = optional(bool, true)
+  })
+  default  = {}
+  nullable = false
+}
+```
+
+```hcl
+# modules/ec2/main.tf (inside aws_instance "this")
+  root_block_device {
+    volume_size = var.root_volume.size_gb
+    volume_type = var.root_volume.type
+    encrypted   = var.root_volume.encrypted
+  }
+```
+
+A caller who writes `root_volume = { size_gb = 30 }` gets a 30 GB, `gp3`, encrypted disk. A caller who leaves `root_volume` out entirely gets 20 GB, `gp3`, encrypted. `nullable = false` means a caller who passes `null` gets the default instead of breaking your module.
+
+### `deprecated`: rename an input or output without breaking callers (Terraform 1.15+)
+
+You named an input `monitoring` and now want `detailed_monitoring`. Deleting the old name breaks every caller on their next `init`. Instead, keep it for a while and mark it:
+
+```hcl
+variable "monitoring" {
+  description = "Old name for detailed_monitoring."
+  type        = bool
+  default     = null
+  deprecated  = "Use detailed_monitoring instead. monitoring will be removed in v2.0.0."
+}
+
+variable "detailed_monitoring" {
+  description = "Turn on detailed (1-minute) CloudWatch monitoring."
+  type        = bool
+  default     = false
+}
+```
+
+Inside the module, use `coalesce(var.monitoring, var.detailed_monitoring)` so both names work. Outputs take the same argument, but only in child modules (not the root):
+
+```hcl
+output "ids" {
+  description = "Old name for instance_ids."
+  value       = aws_instance.this[*].id
+  deprecated  = "Use instance_ids instead."
+}
+```
+
+A caller who still uses the old names sees this from `terraform validate` (real output, Terraform 1.17.3):
+
+```
+Warning: Deprecated variable got a value
+
+  on main.tf line 39, in module "web":
+  39:   monitoring     = true
+
+Use detailed_monitoring instead. monitoring will be removed in v2.0.0.
+
+Warning: Deprecated value used
+
+  on main.tf line 47, in output "web_instance_ids":
+  47:   value = module.web.ids
+
+  The deprecation originates from module.web.ids
+
+Use instance_ids instead.
+```
+
+Nothing breaks, and the caller gets a clear note telling them what to change before your next major version.
+
+### Typed outputs (Terraform 1.15+)
+
+Outputs can declare a `type`, the same way variables do. Callers then know exactly what shape they get back, without reading your `main.tf`.
+
+```hcl
+output "instance_ids" {
+  description = "IDs of the created EC2 instances."
+  type        = list(string)
+  value       = aws_instance.this[*].id
+}
+```
+
+### Variables in a module's `source` and `version` (Terraform 1.15+)
+
+Since 1.15, `source` and `version` can use a local value or an input variable, as long as that variable is marked `const = true`. A constant variable is one whose value Terraform must know at `init` time, because `init` is when it downloads the module.
+
+```hcl
+variable "vpc_module_version" {
+  type    = string
+  default = "6.9.0"
+  const   = true
+}
+
+module "network" {
+  source  = "terraform-aws-modules/vpc/aws"
+  version = var.vpc_module_version
+  # ...
+}
+```
+
+This lets a platform team keep one approved module version in a single place. Leave out `const = true` and Terraform refuses the reference. Terraform 1.17 extends the same idea to the provider versions in `required_providers`.
+
+> All the HCL in this section was checked with `terraform init` and `terraform validate` on Terraform 1.17.3 with AWS provider 6.75.0.
 
 ---
 
@@ -325,7 +448,7 @@ provider "aws" {
 
 module "network" {
   source  = "terraform-aws-modules/vpc/aws"
-  version = "~> 5.8.0"
+  version = "~> 6.9"
 
   name            = "my-app-vpc"
   cidr            = "10.0.0.0/16"
@@ -413,7 +536,7 @@ module "worker" {
 # Reference: module.worker[0].instance_ids
 ```
 
-> Prefer `for_each` over `count` when instances have stable identities (like team names). With `count`, deleting the middle item re-indexes everything after it and Terraform destroys/recreates the wrong ones. Same rule as resources, from Day 8.
+> Prefer `for_each` over `count` when instances have stable identities (like team names). With `count`, deleting the middle item shifts every later item down one index. Terraform then changes `module.worker[1]` to look like the old `[2]` and destroys the last one. The real danger is that the wrong copy gets deleted, and if a shifted value is one that cannot change in place (such as `ami`, `availability_zone` or `subnet_id`), the shifted copies are destroyed and recreated too. Same rule as resources, from Day 7.
 
 ### `providers = { ... }` - passing a provider into a module
 
@@ -539,6 +662,8 @@ terraform destroy
 3. How do you read the output `instance_ids` from a module named `web`?
 4. Why must a reusable module not contain a `provider` block, and how does it get a provider instead?
 5. Give one reason to always pin a Registry module's `version`.
+6. Your module takes `root_volume = object({ size_gb = optional(number, 20), type = optional(string, "gp3") })`. A caller passes `root_volume = { size_gb = 50 }`. What disk do they get?
+7. You want to rename the input `monitoring` to `detailed_monitoring` without breaking existing callers. What do you do?
 
 <details>
 <summary>Answers</summary>
@@ -548,6 +673,8 @@ terraform destroy
 3. `module.web.instance_ids`.
 4. A hardcoded provider locks the module to one region/account and breaks multi-region/multi-account reuse. The caller defines the provider (often aliased) and passes it in with `providers = { aws = aws.useast1 }`.
 5. Reproducible builds - without a pin, a future breaking release gets pulled in on the next `init` and can destroy/recreate infrastructure unexpectedly.
+6. A 50 GB `gp3` disk. `size_gb` comes from the caller; `type` was left out, so `optional()` fills in its default.
+7. Add the new `detailed_monitoring` variable, keep `monitoring` with a `deprecated = "..."` message (Terraform 1.15+), and use `coalesce(var.monitoring, var.detailed_monitoring)` inside the module. Callers using the old name get a warning, not an error. Remove the old variable in your next major version.
 </details>
 
 ---
@@ -560,6 +687,7 @@ terraform destroy
 - Call a module with `module "name" { source = ... }`, pass inputs by name, read outputs as `module.name.output`.
 - Sources are local paths, the public Registry (pin with `version`), or Git (pin with `?ref=`).
 - **Compose** modules by feeding one's output into another's input; Terraform orders them automatically.
+- Treat variables and outputs as a contract: use `optional()` attributes for flexible inputs, `deprecated` to rename things gently, and typed outputs (1.15+).
 - Put `count` / `for_each` on a module block to stamp out N copies, and use `providers = { ... }` to inject a specific/aliased provider - both are common job topics.
 
 **Next up ->** [Day 11 - Managing Multiple Environments](../day11-environments/notes.md)

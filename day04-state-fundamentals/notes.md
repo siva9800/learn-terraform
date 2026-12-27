@@ -52,7 +52,7 @@ When someone hands the manager a *new* blueprint, the manager does not bulldoze 
 ```json
 {
   "version": 4,
-  "terraform_version": "1.9.0",
+  "terraform_version": "1.17.3",
   "resources": [
     {
       "type": "aws_instance",
@@ -61,7 +61,7 @@ When someone hands the manager a *new* blueprint, the manager does not bulldoze 
         {
           "attributes": {
             "id": "i-0abc123def456",
-            "instance_type": "t2.micro",
+            "instance_type": "t3.micro",
             "ami": "ami-0c101f26f147fa7fd",
             "private_ip": "10.0.1.23",
             "tags": { "Name": "my-first-terraform-server" }
