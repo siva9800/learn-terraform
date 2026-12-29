@@ -4,7 +4,7 @@
 
 > **Interactive demo:** [Variable Precedence animation](https://siva9800.github.io/devops-animations/terraform/variable-precedence.html) - watch which value wins when the same variable is set in several places.
 
-> **Class demo code:** [demo/](demo/) has the Day 2 code with every value typed in (`before/`), the same code fixed with variables, locals and outputs (`after/`), and the commands to run in class.
+> **Class demo code:** [demo/](demo/) builds a small website (security group, EC2 web server, S3 bucket) in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before.
 
 ---
 
@@ -20,7 +20,7 @@ You already know what Terraform is, how to write a resource, and how to run `ini
 | 4 | You open the console after apply | Terraform knows the public IP and the bucket name, but the code never prints them. | Outputs |
 | 5 | Two people cannot run the same code | S3 bucket names are unique across all AWS accounts, so the second person gets `BucketAlreadyExists`. | A required variable with no default |
 
-You can see all five in [`demo/before/main.tf`](demo/before/main.tf), and the fixed version in [`demo/after/`](demo/after/).
+You can see all five in [`demo/0-before/main.tf`](demo/0-before/main.tf). The demo then fixes them in order: variables in `1-variables/`, locals in `2-locals/`, outputs in `3-outputs/`.
 
 **Variables, locals, and outputs** fix this. You write one set of `.tf` files with the changeable bits pulled out into **input variables**, compute repeated values once with **locals**, and print the important results (an IP, an instance ID) with **outputs**. Same code, different inputs, no duplication.
 
@@ -288,8 +288,8 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
 ```text
 Error: Invalid value for variable
 
-  on variables.tf line 33:
-  33: variable "instance_type" {
+  on variables.tf line 29:
+  29: variable "instance_type" {
     ├────────────────
     │ var.instance_type is "g5.xlarge"
 
@@ -394,7 +394,7 @@ $env:TF_VAR_region = "eu-west-1"   # Windows PowerShell
 terraform apply
 ```
 
-Try it with the class demo, in `demo/after/`:
+Try it with the class demo, in `demo/1-variables/`:
 
 ```bash
 terraform plan -var-file="dev.tfvars"                            # t3.micro, from dev.tfvars
@@ -458,7 +458,7 @@ terraform apply -var-file="prod.tfvars"   # big prod stack, same code
 
 > Commit `dev.tfvars` and `prod.tfvars`: they hold sizes, counts and names, and a teammate should review a change like `instance_count = 5` becoming `50`. Never put a password or key in them. Secret values go in a file Git ignores (`secrets.tfvars`, from the Day 1 `.gitignore`) or in `TF_VAR_*` environment variables (Day 16). Day 11 uses this split for environments.
 
-In the class demo, each student's own `bucket_suffix` goes in `my.auto.tfvars`. It loads automatically, so Terraform stops asking, and the repo's `.gitignore` ignores `*.auto.tfvars`, so a personal value never reaches Git.
+In the class demo, each student's own `bucket_suffix` goes in `my.auto.tfvars` (copy `my.auto.tfvars.example`). It loads automatically, so Terraform stops asking, and the repo's `.gitignore` ignores `*.auto.tfvars`, so a personal value never reaches Git.
 
 ---
 
@@ -503,198 +503,146 @@ Before `apply`, `plan` lists outputs under `Changes to Outputs:`. A value built 
 
 ---
 
-## Local values: define once, reuse everywhere (DRY)
+## Local values: work it out once, use it everywhere
 
-A `locals` block holds computed or repeated values. Reference them as `local.<name>`. Unlike variables, locals **cannot** be set from outside - they are internal helpers you calculate from variables and other locals.
-
-```hcl
-locals {
-  # A naming prefix built once and reused everywhere
-  name_prefix = "${var.project_name}-${var.environment}"
-
-  # Tags every resource should carry, merged from a common base
-  common_tags = merge(
-    {
-      Project     = var.project_name
-      Environment = var.environment
-      ManagedBy   = "terraform"
-    },
-    var.extra_tags
-  )
-}
-```
-
-Use them so a change happens in one place:
-
-```hcl
-resource "aws_instance" "web" {
-  ami           = data.aws_ami.amazon_linux.id
-  instance_type = var.instance_type
-
-  tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-web"
-  })
-}
-```
-
-**Locals vs variables** - the key distinction:
+Variables and locals both give a name to a value, which is why they get mixed up. The difference is **who decides the value**.
 
 | | Variable | Local |
 |---|---|---|
-| Set from outside? | Yes - CLI, `.tfvars`, env, prompt | No - computed internally |
-| Purpose | External **input** knob | Internal **computed/repeated** value |
-| Reference | `var.name` | `local.name` |
-| Good for | Values that differ per environment | Naming prefixes, merged tags, expressions used many times |
+| Who decides the value | The person running Terraform | The code itself |
+| Ask yourself | Would this be different for dev and prod, or for another person? | Is it built from other values, or a fixed value used in many places? |
+| Written as | `variable "environment" {}` | `locals { name_prefix = ... }` |
+| Used as | `var.environment` | `local.name_prefix` (the block is `locals`, the use is `local.`) |
+| Can you set it with `-var` or a `.tfvars` file? | Yes | No, never |
 
-If a value comes from *outside* your config, it is a variable. If you *compute* it inside your config, it is a local.
+**Locals do not replace variables. They are built from them.** In the class demo, `variables.tf` is exactly the same in step 1 and step 2. Step 2 only adds a `locals.tf`.
 
-### Locals with `default_tags`
+### The problem locals solve
 
-On Day 2 you met `default_tags` in the provider block. Put the tags in a local and hand that local to the provider, and every resource gets them with no `merge()` at all (functions such as `merge()` are Day 6). This is the class demo's `providers.tf` and `locals.tf`:
+After step 1 (variables), the demo's `main.tf` works for dev and prod, but look at it:
 
 ```hcl
-locals {
-  name_prefix = "${var.project}-${var.environment}" # te-kart-dev or te-kart-prod
+resource "aws_security_group" "web" {
+  name = "${var.project}-${var.environment}-web-sg"
+  ...
+}
 
-  common_tags = {
-    Project     = var.project
-    Environment = var.environment
-    ManagedBy   = "terraform"
+resource "aws_vpc_security_group_ingress_rule" "http" {
+  from_port = 80
+  to_port   = 80
+  ...
+}
+
+resource "aws_instance" "web" {
+  ...
+  tags = {
+    Name = "${var.project}-${var.environment}-web"
   }
 }
 
+resource "aws_s3_bucket" "assets" {
+  bucket = "${var.project}-${var.environment}-assets-${var.bucket_suffix}"
+  ...
+}
+```
+
+`"${var.project}-${var.environment}"` is typed six times in the file, and `80` twice. If the team decides names should read `dev-te-kart`, someone edits six lines and misses one.
+
+### The fix: name it once
+
+```hcl
+# locals.tf
+locals {
+  # Built from two variables. Nobody types it in.
+  name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
+
+  # A fixed value used in more than one place. Not a variable: the website
+  # listens on port 80 in every environment, so nobody should change it per run.
+  web_port = 80
+}
+```
+
+```hcl
+# main.tf, step 2
+resource "aws_security_group" "web" {
+  name = "${local.name_prefix}-web-sg"
+  ...
+}
+
+resource "aws_vpc_security_group_ingress_rule" "http" {
+  from_port = local.web_port
+  to_port   = local.web_port
+  ...
+}
+```
+
+Run `terraform plan` in step 1 and in step 2 with the same values: the plans are the same. Locals change how the code reads, not what it builds. Now the naming rule lives on one line.
+
+### Variable or local? Five quick ones
+
+| Value | Answer | Why |
+|---|---|---|
+| `environment` (dev or prod) | Variable | The person running Terraform chooses it |
+| `bucket_suffix` (your own code) | Variable | Different for every person, so it must come from outside |
+| `name_prefix` (`te-kart-dev`) | Local | Built from `project` and `environment` |
+| `web_port` (80) | Local | Fixed, the same everywhere, used twice |
+| A value used only once, never changes | Neither | Just write it where it is used. A local for one use only adds a jump for the reader. |
+
+### Locals and tags
+
+The demo puts the common tags in the provider's `default_tags`, which you met on Day 2. Those tags are written once already, so they do not need a local:
+
+```hcl
 provider "aws" {
   region = var.region
 
   default_tags {
-    tags = local.common_tags
+    tags = {
+      Project     = var.project
+      Environment = var.environment
+      ManagedBy   = "terraform"
+    }
   }
 }
 ```
 
-Each resource then sets only what is its own, usually the `Name` tag: `tags = { Name = "${local.name_prefix}-web" }`. If a resource sets a tag key that `default_tags` also sets, the resource's value wins.
+Each resource then sets only its own `Name` tag, built from `local.name_prefix`. If a resource sets a tag key that `default_tags` also sets, the resource's value wins. When tags must go somewhere `default_tags` does not cover, for example the instances an Auto Scaling group launches, a `common_tags` local is the clean way to write them once.
 
 ---
 
 ## Putting it all together
 
-A single, valid AWS example that ties variables, validation, locals, and outputs onto one EC2 instance - with a fresh AMI looked up rather than hardcoded.
+The class demo ends in [`demo/3-outputs/`](demo/3-outputs/). Every file has one job:
 
-```hcl
-# ---- variables.tf ----
-variable "region" {
-  type        = string
-  description = "AWS region to deploy into"
-  default     = "us-east-1"
-}
+| File | Holds | Concept |
+|---|---|---|
+| `versions.tf` | `terraform {}` block | Day 2 |
+| `providers.tf` | `provider "aws"` with region and `default_tags` from variables | Day 2 + variables |
+| `variables.tf` | `region`, `project`, `environment`, `instance_type`, `bucket_suffix`, with validation | Inputs |
+| `dev.tfvars`, `prod.tfvars` | The values for each environment | Inputs |
+| `locals.tf` | `name_prefix`, `web_port` | Worked out once |
+| `main.tf` | AMI lookup, security group and its two rules, EC2 web server, S3 bucket | Resources |
+| `outputs.tf` | `website_url`, `instance_id`, `bucket_name`, `security_group_id` | What you get back |
 
-variable "project_name" {
-  type        = string
-  description = "Lowercase project slug"
-  default     = "te-kart"
-
-  validation {
-    condition     = can(regex("^[a-z][a-z0-9-]*$", var.project_name))
-    error_message = "project_name must be lowercase letters, numbers, and dashes."
-  }
-}
-
-variable "environment" {
-  type        = string
-  description = "Deployment environment"
-
-  validation {
-    condition     = contains(["dev", "staging", "prod"], var.environment)
-    error_message = "environment must be dev, staging, or prod."
-  }
-}
-
-variable "instance_type" {
-  type        = string
-  description = "EC2 instance size"
-  default     = "t3.micro"
-
-  validation {
-    condition     = contains(["t3.micro", "t3.small", "t3.large"], var.instance_type)
-    error_message = "instance_type must be one of the approved sizes."
-  }
-}
-
-variable "extra_tags" {
-  type        = map(string)
-  description = "Additional tags to merge onto resources"
-  default     = {}
-}
-
-# ---- main.tf ----
-provider "aws" {
-  region = var.region
-}
-
-data "aws_ami" "amazon_linux" {
-  most_recent = true
-  owners      = ["amazon"]
-
-  filter {
-    name   = "name"
-    values = ["al2023-ami-*-x86_64"]
-  }
-}
-
-locals {
-  name_prefix = "${var.project_name}-${var.environment}"
-
-  common_tags = merge(
-    {
-      Project     = var.project_name
-      Environment = var.environment
-      ManagedBy   = "terraform"
-    },
-    var.extra_tags
-  )
-}
-
-resource "aws_instance" "web" {
-  ami           = data.aws_ami.amazon_linux.id
-  instance_type = var.instance_type
-
-  tags = merge(local.common_tags, {
-    Name = "${local.name_prefix}-web"
-  })
-}
-
-# ---- outputs.tf ----
-output "instance_id" {
-  description = "ID of the web instance"
-  value       = aws_instance.web.id
-}
-
-output "public_ip" {
-  description = "Public IP of the web instance"
-  value       = aws_instance.web.public_ip
-}
-
-output "name_prefix" {
-  description = "Naming prefix used for resources"
-  value       = local.name_prefix
-}
-```
-
-The convention above - splitting into `variables.tf`, `main.tf`, and `outputs.tf` - is standard practice. Terraform loads all `.tf` files in a folder together, so the split is purely for human readability.
+Terraform reads every `.tf` file in the folder as one configuration, so the split is only for people.
 
 ```mermaid
 flowchart LR
-    V["Input variables<br/>region, environment,<br/>instance_type"] --> L["Locals<br/>name_prefix,<br/>common_tags"]
-    V --> R["aws_instance.web"]
+    T["dev.tfvars<br/>environment = dev<br/>instance_type = t3.micro"] --> V["Variables<br/>var.environment<br/>var.instance_type<br/>var.bucket_suffix"]
+    V --> L["Locals<br/>local.name_prefix<br/>local.web_port"]
+    V --> R["Resources<br/>security group, rules,<br/>EC2, S3 bucket"]
     L --> R
-    D["data.aws_ami<br/>(fresh AMI lookup)"] --> R
-    R --> O["Outputs<br/>instance_id, public_ip"]
+    D["data.aws_ami"] --> R
+    R --> O["Outputs<br/>website_url<br/>bucket_name"]
+    style T fill:#e3f2fd,stroke:#1565c0
     style V fill:#e3f2fd,stroke:#1565c0
     style L fill:#fff3e0,stroke:#e65100
     style D fill:#f3e5f5,stroke:#6a1b9a
     style R fill:#e8f5e9,stroke:#2e7d32
     style O fill:#fce4ec,stroke:#c2185b
 ```
+
+Read it left to right: values come in through variables, locals are worked out from them, resources use both, and outputs report back what was built.
 
 ---
 
@@ -714,11 +662,11 @@ flowchart LR
 
 ## Hands-On Lab: one config, two environments
 
-Use the class demo in [`demo/after/`](demo/after/).
+Use the class demo. Steps 1 to 3 each have their own folder; this lab uses the last one, [`demo/3-outputs/`](demo/3-outputs/), which has all three concepts.
 
 ```bash
 # 1. Go to the demo and get ready
-cd day03-variables-outputs-locals/demo/after
+cd day03-variables-outputs-locals/demo/3-outputs
 terraform init
 terraform fmt
 terraform validate
@@ -743,15 +691,15 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"
 # 7. Build dev and read the outputs
 terraform apply -var-file="dev.tfvars"
 terraform output
-terraform output -raw public_ip
+terraform output -raw website_url     # open it after a minute or two
 
 # 8. Clean up, with the same var file
 terraform destroy -var-file="dev.tfvars"
 ```
 
-**Success check:** dev builds a `t3.micro` named `te-kart-dev-web` and a bucket named `te-kart-dev-assets-<your suffix>`; the prod plan shows `te-kart-prod-web` on `t3.small`; both commands in step 5 fail with your error messages; in step 6 the plan shows `t3.small`; the EC2 console shows the `Project`, `Environment` and `ManagedBy` tags that came from `default_tags`.
+**Success check:** dev builds a `t3.micro` named `te-kart-dev-web`, a security group `te-kart-dev-web-sg` and a bucket `te-kart-dev-assets-<your suffix>`; the website URL shows `te-kart-dev web server`; the prod plan shows `te-kart-prod` names on `t3.small`; both commands in step 5 fail with your error messages; in step 6 the plan shows `t3.small`; the EC2 console shows the `Project`, `Environment` and `ManagedBy` tags from `default_tags`.
 
-**Extend it:** add an `owner` variable with no default and send it into `local.common_tags` as an `Owner` tag; add an output `instance_arn`.
+**Extend it:** add an `owner` variable with no default and add it to `default_tags` as an `Owner` tag; add a local `bucket_name` and use it in both the bucket and a new output.
 
 ---
 
@@ -766,6 +714,7 @@ terraform destroy -var-file="dev.tfvars"
 7. You want to reject a plan where `max_size` is smaller than `min_size`. Where do you write that check, and which Terraform version made it possible?
 8. You wrote `instnce_type = "t3.small"` in `dev.tfvars`, and the plan still shows `t3.micro`. What happened, and where did Terraform tell you?
 9. Why is `bucket_suffix` in the demo a variable with no default, while `name_prefix` is a local?
+10. Port 80 is the same in dev and prod and is used twice. Variable or local, and why?
 
 <details>
 <summary>Answers</summary>
@@ -779,6 +728,7 @@ terraform destroy -var-file="dev.tfvars"
 7. In a `validation` block on one of the two variables (for example on `max_size`), with `condition = var.max_size >= var.min_size`. Validation rules that refer to other variables work from Terraform 1.9.
 8. The misspelled name does not match any `variable` block, so Terraform ignored it and used the default `t3.micro`. It said so in a `Warning: Value for undeclared variable` in the plan output.
 9. Each person must give their own suffix, so it comes from outside and has no sensible default: a required variable. `name_prefix` is worked out inside the code from `project` and `environment`, so it is a local.
+10. A local. Nobody should change it per run, so it is not an input; it is used in two places, so naming it once avoids typing it twice.
 </details>
 
 ---
@@ -793,7 +743,7 @@ terraform destroy -var-file="dev.tfvars"
 - Precedence, strongest to weakest: CLI `-var`/`-var-file` > `*.auto.tfvars` > `terraform.tfvars.json` > `terraform.tfvars` > `TF_VAR_` env > block `default`.
 - `terraform.tfvars` and `*.auto.tfvars` auto-load; custom files need `-var-file`.
 - Outputs (`output {}`) surface results and pass data between modules; locals (`locals {}`) compute repeated values once for DRY code.
-- A local passed to the provider's `default_tags` tags every resource from one place.
+- Variable or local: ask who decides the value. The person running Terraform means a variable; the code itself means a local. Locals are built from variables and never replace them.
 - Variables cannot be used inside the `terraform {}` block, and a misspelled name in a `.tfvars` file is only a warning.
 
 **Next up ->** [Day 4 - State Fundamentals](../day04-state-fundamentals/notes.md)

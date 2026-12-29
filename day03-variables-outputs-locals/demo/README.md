@@ -1,57 +1,62 @@
-# Day 3 demo: variables, outputs and locals
+# Day 3 demo: variables, locals and outputs, one step at a time
 
-You already know what Terraform is, how it works, how to write a resource, and how to run `init`, `plan` and `apply`. That code works, but it has problems the moment a team uses it. This demo shows those problems first, then fixes them one by one.
+You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. That code works, but it has problems as soon as a team uses it. This demo fixes them one concept at a time. Each folder is complete on its own and changes **one thing** from the folder before it.
 
-| Folder | What it is |
-|---|---|
-| [`before/`](before/main.tf) | The Day 2 code with every value typed into the file. The comments at the top list five problems. |
-| [`after/`](after/) | The same EC2 instance and S3 bucket, with the fixed values moved into variables, locals and outputs. |
+| Folder | Adds | The question it answers |
+|---|---|---|
+| [`0-before/`](0-before/main.tf) | Nothing: every value typed in | What goes wrong with typed-in values? |
+| [`1-variables/`](1-variables/) | `variables.tf`, `dev.tfvars`, `prod.tfvars` | How do I give different values for dev and prod? |
+| [`2-locals/`](2-locals/) | `locals.tf` | How do I stop typing the same thing again and again? |
+| [`3-outputs/`](3-outputs/) | `outputs.tf` | How do I see the IP and names after apply, without the console? |
 
-Both folders create the same two things: one `t3.micro` EC2 instance and one empty S3 bucket.
+Every folder builds the same small website:
 
-## The five problems and what fixes each
+```mermaid
+flowchart LR
+    U["Browser"] -->|"HTTP, port 80"| SG["Security group<br/>te-kart-dev-web-sg"]
+    SG --> EC2["EC2 web server, t3.micro<br/>nginx page: te-kart-dev web server"]
+    S3["S3 bucket<br/>te-kart-dev-assets-yourcode"]
+```
 
-| # | Problem in `before/` | Fix in `after/` | File |
+Five resources: a security group with one inbound rule (port 80) and one outbound rule, an EC2 instance that installs nginx at first boot, and an empty S3 bucket. It needs your region's default VPC, which every AWS account has unless someone deleted it.
+
+## The three questions
+
+| | Variable | Local | Output |
 |---|---|---|---|
-| 1 | Same code for dev and prod means copying the file | Input variables plus one `.tfvars` file per environment | `variables.tf`, `dev.tfvars`, `prod.tfvars` |
-| 2 | Nothing stops a costly typo like a GPU instance | A `validation` block on `instance_type` | `variables.tf` |
-| 3 | `te-kart`, `dev` and the tags typed many times | `locals` for the name prefix and the tags, used by `default_tags` | `locals.tf`, `providers.tf` |
-| 4 | After apply you open the console to find the IP | `output` blocks | `outputs.tf` |
-| 5 | Two people running the same code clash on the bucket name | A required `bucket_suffix` variable with no default | `variables.tf` |
+| Ask yourself | Would this value be different for dev and prod, or for another person? | Is it built from other values, or a fixed value used in many places? | What do I need to see after apply? |
+| Who decides the value | The person running Terraform | The code itself | Terraform, after apply |
+| Written in | `variable "x" {}` | `locals { x = ... }` | `output "x" {}` |
+| Used as | `var.x` | `local.x` | `terraform output x` |
+| In this demo | `environment`, `instance_type`, `bucket_suffix` | `name_prefix`, `web_port` | `website_url`, `bucket_name` |
+| Coffee shop | The order form you fill in | The label the barista writes once and sticks on everything | The receipt |
 
-## Files in `after/`
+Two examples from the demo that people get wrong:
 
-Terraform reads every `.tf` file in the folder as one configuration. The split is only for people.
+- **Port 80 is a local, not a variable.** It is the same in dev and prod, and nobody should change it per run. It is typed twice in step 1, so step 2 names it once.
+- **`name_prefix` is a local, not a variable.** Nobody types it. The code builds it from two variables: `"${var.project}-${var.environment}"`.
 
-```
-after/
-  versions.tf             terraform block (same as Day 2)
-  providers.tf            provider "aws", region and default_tags from variables and locals
-  variables.tf            the inputs, with descriptions and validation
-  locals.tf               name_prefix and common_tags, worked out once
-  main.tf                 data "aws_ami", aws_instance, aws_s3_bucket
-  outputs.tf              instance_id, public_ip, bucket_name, ami_id
-  dev.tfvars              environment = "dev",  instance_type = "t3.micro"
-  prod.tfvars             environment = "prod", instance_type = "t3.small"
-  my.auto.tfvars.example  copy to my.auto.tfvars and put your own bucket_suffix in it
-```
+## Step by step
 
-## Run it
-
-Run every command inside the `after/` folder.
+Run the commands inside the folder for that step. See exactly what changed between two steps with:
 
 ```bash
-cd day03-variables-outputs-locals/demo/after
+git diff --no-index 1-variables 2-locals
+```
+
+### Step 0: before
+
+Read [`0-before/main.tf`](0-before/main.tf). `te-kart-dev` is typed six times and `80` twice. For prod you would copy the file and change every `dev` to `prod`, and miss one.
+
+### Step 1: variables
+
+```bash
+cd 1-variables
 terraform init
-terraform fmt
-terraform validate
-```
-
-**1. Required variables: Terraform asks.** `environment` and `bucket_suffix` have no default, so a plain plan stops and asks:
-
-```bash
 terraform plan
 ```
+
+`environment` and `bucket_suffix` have no default, so Terraform asks:
 
 ```text
 var.bucket_suffix
@@ -60,25 +65,15 @@ var.bucket_suffix
   Enter a value:
 ```
 
-The `description` you write is what your teammate sees here. Press Ctrl+C to stop.
-
-**2. Values from a file, per environment.** A custom `.tfvars` file is not loaded on its own, so name it with `-var-file`:
+The `description` you write is what your teammate sees. Press Ctrl+C, then give the values from a file:
 
 ```bash
+cp my.auto.tfvars.example my.auto.tfvars   # put your own bucket_suffix in it; it loads automatically
 terraform plan -var-file="dev.tfvars"
-terraform plan -var-file="prod.tfvars"
+terraform plan -var-file="prod.tfvars"     # same code: names say prod, size is t3.small
 ```
 
-Compare the two plans: same code, but the names (`te-kart-dev-web` and `te-kart-prod-web`) and the instance size change.
-
-**3. Stop being asked for your suffix.** Copy the example file. Files ending in `.auto.tfvars` load automatically, and the repo's `.gitignore` keeps them out of Git:
-
-```bash
-cp my.auto.tfvars.example my.auto.tfvars   # then edit bucket_suffix to your own
-terraform plan -var-file="dev.tfvars"
-```
-
-**4. Validation blocks a costly mistake.**
+Validation stops a costly mistake before anything is created:
 
 ```bash
 terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
@@ -86,61 +81,73 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
 
 ```text
 Error: Invalid value for variable
-
-  on variables.tf line 33:
-  33: variable "instance_type" {
-    ├────────────────
-    │ var.instance_type is "g5.xlarge"
-
+...
 Only t3.micro or t3.small are allowed in this course, to keep the bill small.
 ```
 
-Nothing was created: `plan` never creates anything, and this one stopped with an error.
-
-**5. The command line wins.** `-var` beats a value from a `.tfvars` file:
+The command line wins over a file:
 
 ```bash
-terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"
+terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"   # plan shows t3.small
 ```
 
-The plan shows `t3.small`, even though `dev.tfvars` says `t3.micro`. The full order of who wins is in the [Day 3 notes](../notes.md#providing-values-and-which-one-wins-precedence).
+Now open [`1-variables/main.tf`](1-variables/main.tf) and count: `"${var.project}-${var.environment}"` is typed six times, and `80` twice. The values come from outside now, but the same expression is still everywhere. That is the next problem.
 
-**6. Build dev and read the outputs.**
+### Step 2: locals
+
+Open [`2-locals/locals.tf`](2-locals/locals.tf):
+
+```hcl
+locals {
+  name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
+  web_port    = 80
+}
+```
+
+In `main.tf`, all six copies became `local.name_prefix`, and both `80`s became `local.web_port`. `variables.tf` did not change at all: locals do not replace variables, they are built from them.
 
 ```bash
+cd ../2-locals
+terraform init
+cp ../1-variables/my.auto.tfvars .
+terraform plan -var-file="dev.tfvars"
+```
+
+The plan is the same as step 1. Locals change how the code reads, not what it builds. Want names like `dev-te-kart` instead? Change one line in `locals.tf`.
+
+### Step 3: outputs
+
+`main.tf` is the same as step 2. The new file is [`3-outputs/outputs.tf`](3-outputs/outputs.tf).
+
+```bash
+cd ../3-outputs
+terraform init
+cp ../1-variables/my.auto.tfvars .
+terraform plan -var-file="dev.tfvars"      # outputs show "(known after apply)": AWS has not assigned them yet
 terraform apply -var-file="dev.tfvars"
-terraform output                 # all outputs
-terraform output -raw public_ip  # just the value, handy in scripts
+terraform output
+terraform output -raw website_url
 ```
 
-Open the EC2 console and check the tags on the instance: `Project`, `Environment` and `ManagedBy` came from `local.common_tags` through `default_tags`, and `Name` came from `local.name_prefix`.
+Give the server a minute or two to install nginx, then open the URL. The page says `te-kart-dev web server`. In the EC2 console, check the tags: `Project`, `Environment` and `ManagedBy` came from `default_tags` in `providers.tf`, and `Name` came from `local.name_prefix`.
 
-**7. Clean up.** Destroy with the same var file you applied with:
+Clean up with the same var file you applied with:
 
 ```bash
 terraform destroy -var-file="dev.tfvars"
 ```
 
-## Variable, local or output?
-
-| | Variable | Local | Output |
-|---|---|---|---|
-| Use it as | `var.name` | `local.name` | `terraform output name` |
-| Who sets it | Whoever runs Terraform (tfvars, `-var`, prompt) | The code itself | Terraform, after apply |
-| In the coffee shop | The order form you fill in | The label the barista writes once | The receipt |
-| In this demo | `environment`, `instance_type`, `bucket_suffix` | `name_prefix`, `common_tags` | `public_ip`, `bucket_name` |
-
-Rule of thumb: if the value comes from outside, make it a variable. If you work it out from other values, make it a local.
+The EC2 instance and its public IPv4 address cost money for every hour they exist, so destroy when you finish.
 
 ## If plan fails with "UnauthorizedOperation ... ec2:DescribeImages"
 
-The `data "aws_ami"` block asks AWS to list images. Some practice and sandbox accounts block that with a service control policy. Read the error: `explicit deny in a service control policy` means the account's rules forbid it, and no change to your code can fix that. Use an account where your IAM user is allowed `ec2:DescribeImages`, or, for a quick test only, replace `data.aws_ami.amazon_linux.id` with an AMI ID copied from the EC2 console for your region. AMI IDs differ per region and go out of date, which is why the data block is the right way.
+The `data "aws_ami"` block asks AWS to list images. Some practice and sandbox accounts block that with a service control policy. Read the error: `explicit deny in a service control policy` means the account's rules forbid it, and no change to your code can fix that. Use an account where your IAM user is allowed `ec2:DescribeImages`. For a quick test only, you can replace `data.aws_ami.amazon_linux.id` with an AMI ID copied from the EC2 console for your region. AMI IDs differ per region and go out of date, which is why the data block is the right way.
 
 ## Practice
 
-1. Add a variable `owner` (a string with no default) and send it into `local.common_tags` as an `Owner` tag. Run a plan and check that both resources get it.
-2. Add an output `instance_arn` with the value `aws_instance.web.arn`.
+1. In `3-outputs`, add a variable `owner` with no default and add it to `default_tags` as an `Owner` tag. Variable or local? Why?
+2. Add a local `bucket_name` for `"${local.name_prefix}-assets-${var.bucket_suffix}"`, use it in the bucket, and add an output for it. Can a local use another local?
 3. Make a `staging.tfvars`. What does `terraform plan -var-file="staging.tfvars"` say, and which block do you change to allow it?
-4. Why is `bucket_suffix` a variable and `name_prefix` a local? Answer in one line each.
+4. Change `web_port` to `8080`. The page stops loading. Why? (Hint: which program on the server still listens on 80?)
 
-State (the `terraform.tfstate` file that `apply` creates, and where outputs are read from) has its own day next.
+State (the `terraform.tfstate` file that `apply` creates, and where `terraform output` reads from) has its own day next.

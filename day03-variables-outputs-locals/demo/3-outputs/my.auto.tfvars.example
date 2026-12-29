@@ -1,0 +1,4 @@
+# Copy this file to my.auto.tfvars and put your own code in it.
+# Files ending in .auto.tfvars load automatically, so Terraform stops asking.
+# The repo's .gitignore ignores *.auto.tfvars, so your value stays on your machine.
+bucket_suffix = "change1234"

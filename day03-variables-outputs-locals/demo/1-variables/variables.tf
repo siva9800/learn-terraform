@@ -1,6 +1,7 @@
-# INPUT VARIABLES: the values that change between runs, pulled out of the code.
-# Use one with var.<name>. Give values in dev.tfvars / prod.tfvars, with -var,
-# or let Terraform ask you (a variable with no default is required).
+# VARIABLES = INPUTS. The person running Terraform decides these values.
+# Ask: "Would this be different for dev and prod, or for another person?"
+#   Yes -> it is a variable.
+# Use one in code as: var.<name>
 
 variable "region" {
   type        = string
@@ -10,19 +11,14 @@ variable "region" {
 
 variable "project" {
   type        = string
-  description = "Project name, used in names and tags. Lowercase, because S3 bucket names must be lowercase."
+  description = "Project name, used in names and tags (lowercase: S3 bucket names must be lowercase)"
   default     = "te-kart"
-
-  validation {
-    condition     = can(regex("^[a-z][a-z0-9-]*$", var.project))
-    error_message = "project must use lowercase letters, numbers and dashes, and start with a letter."
-  }
 }
 
 variable "environment" {
   type        = string
-  description = "Which environment this run builds: dev or prod"
-  # No default: Terraform refuses to guess. It asks, or reads it from a .tfvars file.
+  description = "Which environment to build: dev or prod"
+  # No default: Terraform will not guess. It asks, or reads dev.tfvars / prod.tfvars.
 
   validation {
     condition     = contains(["dev", "prod"], var.environment)
@@ -35,7 +31,7 @@ variable "instance_type" {
   description = "EC2 size for the web server"
   default     = "t3.micro"
 
-  # Fixes PROBLEM 2: a GPU or large size is rejected at plan time, before AWS bills anything.
+  # A costly size is rejected at plan time, before anything is created.
   validation {
     condition     = contains(["t3.micro", "t3.small"], var.instance_type)
     error_message = "Only t3.micro or t3.small are allowed in this course, to keep the bill small."
@@ -45,7 +41,7 @@ variable "instance_type" {
 variable "bucket_suffix" {
   type        = string
   description = "Your own short code (your initials and a few digits) so your bucket name does not clash with anyone else's"
-  # No default on purpose: every student must give their own (PROBLEM 5).
+  # No default: every person must give their own.
 
   validation {
     condition     = can(regex("^[a-z0-9]{4,12}$", var.bucket_suffix))
