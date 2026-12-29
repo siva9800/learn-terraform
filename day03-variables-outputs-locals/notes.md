@@ -4,13 +4,23 @@
 
 > **Interactive demo:** [Variable Precedence animation](https://siva9800.github.io/devops-animations/terraform/variable-precedence.html) - watch which value wins when the same variable is set in several places.
 
+> **Class demo code:** [demo/](demo/) has the Day 2 code with every value typed in (`before/`), the same code fixed with variables, locals and outputs (`after/`), and the commands to run in class.
+
 ---
 
 ## What problem does this solve?
 
-On Day 1 you hardcoded everything: the region, the instance size, the tags. That works for one server. But real teams run the *same* infrastructure in several environments - a small cheap one for development, a bigger sturdier one for production - and they must stay identical in shape while differing in a few values.
+You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. On Day 2 every value was typed straight into `main.tf`: the region, the instance size, the bucket name, the tags. That is fine for one person building one server. Now read the same file as a team that has to run it for dev and for prod:
 
-If your only tool is copy-paste, you end up with `main-dev.tf` and `main-prod.tf` that slowly drift apart until nobody trusts either. A typo in one and not the other becomes an outage.
+| # | Problem with typed-in values | What goes wrong | Fixed by |
+|---|---|---|---|
+| 1 | Same code for dev and prod | You copy `main.tf` to `main-prod.tf` and edit it. The two copies drift apart, and a fix made in one is missed in the other. | Input variables and one `.tfvars` file per environment |
+| 2 | Nothing stops a costly typo | `g5.xlarge` instead of `t3.micro` launches a GPU machine, billed every hour it runs. | A `validation` block |
+| 3 | The same text typed many times | `te-kart`, `dev` and the tags appear on every resource. Rename the project and you hunt for every copy. | Locals |
+| 4 | You open the console after apply | Terraform knows the public IP and the bucket name, but the code never prints them. | Outputs |
+| 5 | Two people cannot run the same code | S3 bucket names are unique across all AWS accounts, so the second person gets `BucketAlreadyExists`. | A required variable with no default |
+
+You can see all five in [`demo/before/main.tf`](demo/before/main.tf), and the fixed version in [`demo/after/`](demo/after/).
 
 **Variables, locals, and outputs** fix this. You write one set of `.tf` files with the changeable bits pulled out into **input variables**, compute repeated values once with **locals**, and print the important results (an IP, an instance ID) with **outputs**. Same code, different inputs, no duplication.
 
@@ -84,11 +94,32 @@ The three fields you should almost always write:
 
 > A variable with no `default` is **required**. If nothing supplies it, Terraform stops and asks.
 
+This is the prompt from a real run of the class demo. The `description` you wrote is what your teammate sees:
+
+```text
+var.bucket_suffix
+  Your own short code (your initials and a few digits) so your bucket name does not clash with anyone else's
+
+  Enter a value:
+```
+
+In a pipeline nobody can type, so it runs with `-input=false`, and Terraform stops instead of asking:
+
+```text
+Error: No value for required variable
+
+The root module input variable "environment" is not set, and has no default
+value. Use a -var or -var-file command line argument to provide a value for
+this variable.
+```
+
 ---
 
 ## Variable types
 
 Types are the shape of the data. Terraform has three primitive types and four collection/structural types.
+
+> In class we use `string` almost everywhere. Read this table so you know the others exist; `list`, `map` and `object` come back on Days 6 and 7, when you start looping over them.
 
 | Type | Holds | Example value |
 |---|---|---|
@@ -156,7 +187,7 @@ variable "server_spec" {
 
 Rules of thumb: use a `list` when order matters or duplicates are allowed, a `set` when items must be unique and order does not matter, a `map` for lookups by key, an `object` for a fixed record of named fields, and a `tuple` only when you truly need mixed types in a fixed order (rare).
 
-### Optional object attributes: `optional()`
+### Optional object attributes: `optional()` (read after class)
 
 A plain `object({...})` is strict: the caller must fill in **every** field, every time. That gets tiresome when most fields have a sensible default. Think of a hotel booking form where only your name is required; breakfast, late checkout, and extra pillows are optional boxes with a normal value already ticked.
 
@@ -190,7 +221,7 @@ Now the caller only has to give the name. Here is what Terraform fills in, from 
 
 Every missing field got its default, and `key_name`, which has no default, became `null` (meaning "not set"). Many resource arguments treat `null` as "leave this out", so an optional field with no default is a clean way to say "only set this if the caller asked".
 
-### `nullable = false`: never let a variable be null
+### `nullable = false`: never let a variable be null (read after class)
 
 Normally a caller can pass `null` on purpose, and your code then has to cope with "no value". Add `nullable = false` and Terraform will never hand your code a `null`: if the caller passes `null`, the variable falls back to its `default` instead.
 
@@ -248,7 +279,26 @@ Two patterns you will reuse constantly:
 - `contains([...], var.x)` - "is this value one of an allowed list?" Perfect for enums like environment or instance size.
 - `can(regex("...", var.x))` - `regex(...)` errors if the pattern does not match; wrapping it in `can(...)` turns that error into a clean `true`/`false`, so the pattern becomes a pass/fail test for naming rules.
 
-### Validation that checks two variables together (Terraform 1.9+)
+**Why this matters for money.** Infrastructure costs money the moment it exists. In the class demo, `instance_type` only allows `t3.micro` and `t3.small`. Here is the real output when someone passes a GPU size:
+
+```bash
+terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
+```
+
+```text
+Error: Invalid value for variable
+
+  on variables.tf line 33:
+  33: variable "instance_type" {
+    ├────────────────
+    │ var.instance_type is "g5.xlarge"
+
+Only t3.micro or t3.small are allowed in this course, to keep the bill small.
+```
+
+Nothing was created: `plan` never creates anything, and this one stopped with an error. Write the `error_message` for the person who will read it: say what is allowed and why.
+
+### Validation that checks two variables together (Terraform 1.9+, read after class)
 
 Some rules involve more than one input. "The maximum number of servers must not be smaller than the minimum" cannot be checked by looking at one value alone. Before Terraform 1.9, a validation block could only look at its own variable. Since 1.9, the `condition` can refer to **other variables** (and other objects in the same module, such as data sources).
 
@@ -339,10 +389,31 @@ terraform apply -var="region=us-west-2" -var="environment=prod"
 terraform apply -var-file="prod.tfvars"
 
 # 5. Environment variable:
-export TF_VAR_region=eu-west-1     # macOS/Linux
+export TF_VAR_region=eu-west-1     # macOS/Linux, Git Bash
 $env:TF_VAR_region = "eu-west-1"   # Windows PowerShell
 terraform apply
 ```
+
+Try it with the class demo, in `demo/after/`:
+
+```bash
+terraform plan -var-file="dev.tfvars"                            # t3.micro, from dev.tfvars
+terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"   # t3.small: -var wins over the file
+```
+
+### Read the warnings too: a misspelled name in a `.tfvars` file
+
+Misspell a variable in a `.tfvars` file and Terraform does **not** stop. It prints a warning, ignores your value, and carries on with the default. This is from a real run with `enviroment = "dev"` in a file:
+
+```text
+Warning: Value for undeclared variable
+
+The root module does not declare a variable named "enviroment" but a value
+was found in file "typo.tfvars". If you meant to use this value, add a
+"variable" block to the configuration.
+```
+
+The same typo with `-var="enviroment=dev"` on the command line is an error (`Error: Value for undeclared variable`), so you notice it at once. With files, the only sign is the warning, so read the whole output, not just the last line.
 
 ---
 
@@ -387,6 +458,8 @@ terraform apply -var-file="prod.tfvars"   # big prod stack, same code
 
 > Commit `dev.tfvars` and `prod.tfvars`: they hold sizes, counts and names, and a teammate should review a change like `instance_count = 5` becoming `50`. Never put a password or key in them. Secret values go in a file Git ignores (`secrets.tfvars`, from the Day 1 `.gitignore`) or in `TF_VAR_*` environment variables (Day 16). Day 11 uses this split for environments.
 
+In the class demo, each student's own `bucket_suffix` goes in `my.auto.tfvars`. It loads automatically, so Terraform stops asking, and the repo's `.gitignore` ignores `*.auto.tfvars`, so a personal value never reaches Git.
+
 ---
 
 ## Output values: the receipt
@@ -419,6 +492,12 @@ terraform output public_ip    # print just one
 terraform output -raw public_ip   # raw value, no quotes - good for scripts
 terraform output -json        # machine-readable, for pipelines
 ```
+
+Before `apply`, `plan` lists outputs under `Changes to Outputs:`. A value built only from variables and locals, like a name, is shown in full. A value AWS assigns while creating, like an instance ID or a public IP, shows as `(known after apply)`.
+
+`terraform output` does not ask AWS. It reads the values that `apply` saved in the state file, `terraform.tfstate`. State has its own day next ([Day 4](../day04-state-fundamentals/notes.md)).
+
+> `public_ip` is empty if the instance is in a subnet that does not hand out public IPs. The subnets of your region's default VPC do, so the class demo gets one.
 
 **Why outputs matter:** they surface the values you actually need after building (no digging in the AWS console), and they are how one Terraform **module** hands data to another - a networking module outputs a subnet ID that a server module takes as input. Modules are Day 10; outputs are the plumbing that connects them.
 
@@ -469,6 +548,32 @@ resource "aws_instance" "web" {
 
 If a value comes from *outside* your config, it is a variable. If you *compute* it inside your config, it is a local.
 
+### Locals with `default_tags`
+
+On Day 2 you met `default_tags` in the provider block. Put the tags in a local and hand that local to the provider, and every resource gets them with no `merge()` at all (functions such as `merge()` are Day 6). This is the class demo's `providers.tf` and `locals.tf`:
+
+```hcl
+locals {
+  name_prefix = "${var.project}-${var.environment}" # te-kart-dev or te-kart-prod
+
+  common_tags = {
+    Project     = var.project
+    Environment = var.environment
+    ManagedBy   = "terraform"
+  }
+}
+
+provider "aws" {
+  region = var.region
+
+  default_tags {
+    tags = local.common_tags
+  }
+}
+```
+
+Each resource then sets only what is its own, usually the `Name` tag: `tags = { Name = "${local.name_prefix}-web" }`. If a resource sets a tag key that `default_tags` also sets, the resource's value wins.
+
 ---
 
 ## Putting it all together
@@ -486,7 +591,7 @@ variable "region" {
 variable "project_name" {
   type        = string
   description = "Lowercase project slug"
-  default     = "webapp"
+  default     = "te-kart"
 
   validation {
     condition     = can(regex("^[a-z][a-z0-9-]*$", var.project_name))
@@ -601,47 +706,52 @@ flowchart LR
 4. **Getting precedence backwards.** A `-var` on the command line overrides everything, including files. The `default` in the block is the weakest source, used only when nothing else sets the value.
 5. **Putting secrets in a committed `.tfvars` file.** Per-environment files like `prod.tfvars` are committed so they can be reviewed, so a password in one ends up in Git history. Keep secret values in an ignored `secrets.tfvars` or in `TF_VAR_*` environment variables.
 6. **Skipping `type` and `description`.** Untyped variables accept anything and fail confusingly later. A one-line type and description saves hours.
+7. **Using a variable inside the `terraform {}` block.** `required_version`, `required_providers` and `backend` are read before any variable has a value. Terraform 1.17 refuses with `Error: Variables not allowed ... Variables may not be used here.` Write those values directly.
+8. **Ignoring the "Value for undeclared variable" warning.** A misspelled name in a `.tfvars` file is only a warning, and the value is silently dropped. Read warnings as well as errors.
+9. **Destroying with different values than you applied with.** Values such as `region` tell Terraform where to look. Apply and destroy with the same `-var-file`.
 
 ---
 
 ## Hands-On Lab: one config, two environments
 
+Use the class demo in [`demo/after/`](demo/after/).
+
 ```bash
-# 1. Make a project folder and split files
-mkdir tf-vars-lab && cd tf-vars-lab
-# Create variables.tf, main.tf, outputs.tf from the combined example above
-
-# 2. Create two environment files
-#    dev.tfvars:
-#      environment    = "dev"
-#      instance_type  = "t3.micro"
-#    prod.tfvars:
-#      environment    = "prod"
-#      instance_type  = "t3.large"
-
-# 3. Tidy, check, init
+# 1. Go to the demo and get ready
+cd day03-variables-outputs-locals/demo/after
+terraform init
 terraform fmt
 terraform validate
-terraform init
 
-# 4. Plan the DEV stack and read the outputs it will produce
+# 2. Plan with no values: Terraform asks for environment and bucket_suffix. Press Ctrl+C.
+terraform plan
+
+# 3. Put your own suffix in a personal, auto-loaded, git-ignored file
+cp my.auto.tfvars.example my.auto.tfvars    # then edit bucket_suffix
+
+# 4. Compare dev and prod: same code, different values
 terraform plan -var-file="dev.tfvars"
+terraform plan -var-file="prod.tfvars"
 
-# 5. Build DEV, then read an output
-terraform apply -var-file="dev.tfvars"
-terraform output public_ip
+# 5. Break validation on purpose (both must be rejected)
+terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
+terraform plan -var-file="dev.tfvars" -var="environment=staging"
 
-# 6. Try to break validation on purpose (should be rejected):
-terraform plan -var-file="dev.tfvars" -var="environment=production"
-
-# 7. Override on the command line - it wins over the file:
+# 6. Override on the command line: it wins over the file
 terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"
 
-# 8. Clean up
+# 7. Build dev and read the outputs
+terraform apply -var-file="dev.tfvars"
+terraform output
+terraform output -raw public_ip
+
+# 8. Clean up, with the same var file
 terraform destroy -var-file="dev.tfvars"
 ```
 
-**Success check:** DEV builds a `t3.micro` named `webapp-dev-web`; step 6 fails with your `environment` error message; in step 7 the plan shows `t3.small`, proving the CLI beat the file.
+**Success check:** dev builds a `t3.micro` named `te-kart-dev-web` and a bucket named `te-kart-dev-assets-<your suffix>`; the prod plan shows `te-kart-prod-web` on `t3.small`; both commands in step 5 fail with your error messages; in step 6 the plan shows `t3.small`; the EC2 console shows the `Project`, `Environment` and `ManagedBy` tags that came from `default_tags`.
+
+**Extend it:** add an `owner` variable with no default and send it into `local.common_tags` as an `Owner` tag; add an output `instance_arn`.
 
 ---
 
@@ -654,6 +764,8 @@ terraform destroy -var-file="dev.tfvars"
 5. Give one clear difference between a variable and a local.
 6. A variable has type `object({ name = string, instance_type = optional(string, "t3.micro") })`. The caller passes `{ name = "api" }`. What value does `instance_type` get, and what would it be with `optional(string)` and no default?
 7. You want to reject a plan where `max_size` is smaller than `min_size`. Where do you write that check, and which Terraform version made it possible?
+8. You wrote `instnce_type = "t3.small"` in `dev.tfvars`, and the plan still shows `t3.micro`. What happened, and where did Terraform tell you?
+9. Why is `bucket_suffix` in the demo a variable with no default, while `name_prefix` is a local?
 
 <details>
 <summary>Answers</summary>
@@ -665,6 +777,8 @@ terraform destroy -var-file="dev.tfvars"
 5. A variable is an external input you can set from CLI, files, or env (`var.x`); a local is computed internally and cannot be set from outside (`local.x`).
 6. `"t3.micro"`, the default given inside `optional()`. With `optional(string)` and no default it would be `null`.
 7. In a `validation` block on one of the two variables (for example on `max_size`), with `condition = var.max_size >= var.min_size`. Validation rules that refer to other variables work from Terraform 1.9.
+8. The misspelled name does not match any `variable` block, so Terraform ignored it and used the default `t3.micro`. It said so in a `Warning: Value for undeclared variable` in the plan output.
+9. Each person must give their own suffix, so it comes from outside and has no sensible default: a required variable. `name_prefix` is worked out inside the code from `project` and `environment`, so it is a local.
 </details>
 
 ---
@@ -679,5 +793,7 @@ terraform destroy -var-file="dev.tfvars"
 - Precedence, strongest to weakest: CLI `-var`/`-var-file` > `*.auto.tfvars` > `terraform.tfvars.json` > `terraform.tfvars` > `TF_VAR_` env > block `default`.
 - `terraform.tfvars` and `*.auto.tfvars` auto-load; custom files need `-var-file`.
 - Outputs (`output {}`) surface results and pass data between modules; locals (`locals {}`) compute repeated values once for DRY code.
+- A local passed to the provider's `default_tags` tags every resource from one place.
+- Variables cannot be used inside the `terraform {}` block, and a misspelled name in a `.tfvars` file is only a warning.
 
 **Next up ->** [Day 4 - State Fundamentals](../day04-state-fundamentals/notes.md)
