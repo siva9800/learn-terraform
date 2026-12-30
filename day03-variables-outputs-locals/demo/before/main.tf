@@ -1,4 +1,4 @@
-# STEP 0: BEFORE. Every value is typed into the code.
+# BEFORE: every value is typed into the code.
 # Builds: VPC, public subnet, private subnet, security group, EC2 (in the private subnet).
 #
 # Problems:
@@ -7,7 +7,7 @@
 #   - Nothing stops someone typing a costly instance size.
 #   - After apply you open the console to find the IDs and the server's IP.
 #
-# Step 1 fixes the values that change, with VARIABLES.
+# The after/ folder fixes all three with variables, locals and outputs.
 
 terraform {
   required_version = ">= 1.11"

@@ -1,11 +1,7 @@
-# STEP 2: LOCALS. The name prefix is worked out once, in locals.tf.
-# Want names like "dev-te-kart-vpc"? Change one line in locals.tf. Nothing here changes.
-#
-# Variables (var.)   = what you give from outside.
-# Locals    (local.) = what the code works out for itself.
-#
-# Still missing: after apply you open the console to find the IDs and the IP.
-# Step 3 prints them, with OUTPUTS.
+# AFTER: the same five resources as before/main.tf, with nothing typed in twice.
+#   var.instance_type   comes from variables.tf (value from dev.tfvars or prod.tfvars)
+#   local.name_prefix   comes from locals.tf    (built from var.project and var.environment)
+#   what to print after apply is in outputs.tf
 
 # Latest Amazon Linux 2023 image (data block, Day 2)
 data "aws_ami" "amazon_linux" {

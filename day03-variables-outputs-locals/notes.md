@@ -4,7 +4,7 @@
 
 > **Interactive demo:** [Variable Precedence animation](https://siva9800.github.io/devops-animations/terraform/variable-precedence.html) - watch which value wins when the same variable is set in several places.
 
-> **Class demo code:** [demo/](demo/) builds five resources (VPC, public subnet, private subnet, security group, and an EC2 instance in the private subnet) in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before. To try every variable type, which value wins, validation and sensitive values without AWS or cost, use [`demo/practice-no-aws/`](demo/practice-no-aws/).
+> **Class demo code:** [demo/](demo/) builds five resources (VPC, public subnet, private subnet, security group, and an EC2 instance in the private subnet) written two ways: [`demo/before/`](demo/before/main.tf) with every value typed in, and [`demo/after/`](demo/after/) with variables, locals and outputs together. To try every variable type, which value wins, validation and sensitive values without AWS or cost, use [`demo/practice-no-aws/`](demo/practice-no-aws/).
 
 ---
 
@@ -20,7 +20,7 @@ You already know what Terraform is, how to write a resource, and how to run `ini
 | 4 | You open the console after apply | Terraform knows the VPC ID and the server's private IP, but the code never prints them. | Outputs |
 | 5 | Nothing forces a choice | Run the file and you get dev, whether you meant dev or not. | A required variable with no default |
 
-You can see these in [`demo/0-before/main.tf`](demo/0-before/main.tf). The demo then fixes them in order: variables in `1-variables/`, locals in `2-locals/`, outputs in `3-outputs/`.
+You can see these in [`demo/before/main.tf`](demo/before/main.tf). [`demo/after/`](demo/after/) fixes all of them with variables, locals and outputs.
 
 **Variables, locals, and outputs** fix this. You write one set of `.tf` files with the changeable bits pulled out into **input variables**, compute repeated values once with **locals**, and print the important results (an IP, an instance ID) with **outputs**. Same code, different inputs, no duplication.
 
@@ -394,7 +394,7 @@ $env:TF_VAR_region = "eu-west-1"   # Windows PowerShell
 terraform apply
 ```
 
-Try it with the class demo, in `demo/1-variables/`:
+Try it with the class demo, in `demo/after/`:
 
 ```bash
 terraform plan -var-file="dev.tfvars"                            # t3.micro, from dev.tfvars
@@ -616,7 +616,7 @@ Each resource then sets only its own `Name` tag, built from `local.name_prefix`.
 
 ## Putting it all together
 
-The class demo ends in [`demo/3-outputs/`](demo/3-outputs/). Every file has one job:
+The class demo's [`demo/after/`](demo/after/) folder puts it all together. Every file has one job:
 
 | File | Holds | Concept |
 |---|---|---|
@@ -626,7 +626,7 @@ The class demo ends in [`demo/3-outputs/`](demo/3-outputs/). Every file has one 
 | `dev.tfvars`, `prod.tfvars` | The values for each environment | Inputs |
 | `locals.tf` | `name_prefix` | Worked out once |
 | `main.tf` | AMI lookup, VPC, public subnet, private subnet, security group, EC2 in the private subnet | Resources |
-| `outputs.tf` | `vpc_id`, `instance_id`, `instance_private_ip` | What you get back |
+| `outputs.tf` | `vpc_id`, `instance_id`, `instance_private_ip`, `instance_console_url`, `name_prefix` | What you get back |
 
 Terraform reads every `.tf` file in the folder as one configuration, so the split is only for people.
 
@@ -666,11 +666,11 @@ Read it left to right: values come in through variables, locals are worked out f
 
 ## Hands-On Lab: one config, two environments
 
-Use the class demo. Steps 1 to 3 each have their own folder; this lab uses the last one, [`demo/3-outputs/`](demo/3-outputs/), which has all three concepts.
+Use the class demo's [`demo/after/`](demo/after/) folder, which has all three concepts.
 
 ```bash
 # 1. Go to the demo and get ready
-cd day03-variables-outputs-locals/demo/3-outputs
+cd day03-variables-outputs-locals/demo/after
 terraform init
 terraform fmt
 terraform validate

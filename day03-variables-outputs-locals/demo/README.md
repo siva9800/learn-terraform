@@ -1,31 +1,14 @@
-# Day 3 demo: variables, locals and outputs, one step at a time
+# Day 3 demo: before and after variables, locals and outputs
 
-You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. That code works, but it has problems as soon as a team uses it. This demo fixes them one concept at a time. Each folder is complete on its own and changes **one thing** from the folder before it.
+You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. That code works, but it has problems as soon as a team uses it. This demo shows the same infrastructure written two ways:
 
-| Folder | Adds | The question it answers |
-|---|---|---|
-| [`0-before/`](0-before/main.tf) | Nothing: every value typed in | What goes wrong with typed-in values? |
-| [`1-variables/`](1-variables/) | `variables.tf`, `dev.tfvars`, `prod.tfvars` | How do I give different values for dev and prod? |
-| [`2-locals/`](2-locals/) | `locals.tf` | How do I stop typing the same thing again and again? |
-| [`3-outputs/`](3-outputs/) | `outputs.tf` | How do I see the IDs and the IP after apply, without the console? |
-| [`practice-no-aws/`](practice-no-aws/) | No AWS at all | Every variable type, which value wins, validation, `sensitive`, the console. Runs in a second, costs nothing. |
+| Folder | What it is |
+|---|---|
+| [`before/`](before/main.tf) | One `main.tf` with every value typed in, the way we wrote it on Day 2 |
+| [`after/`](after/) | The same resources using variables, locals and outputs together |
+| [`practice-no-aws/`](practice-no-aws/) | Extra practice with no AWS at all: every variable type, which value wins, `sensitive`, the console. Runs in a second, costs nothing. |
 
-## Class plan (about 90 minutes)
-
-| Time | Folder | What to show |
-|---|---|---|
-| 5 min | `0-before/` | Open `main.tf`. Ask: "Your manager wants the same setup for prod. What do you change?" Count the `te-kart-dev`s together (6). |
-| 20 min | `1-variables/` | `plan` with no values (the prompt), then `dev.tfvars` vs `prod.tfvars`, then the `g5.xlarge` validation error. |
-| 15 min | `practice-no-aws/` sections 1 to 5 | The other types (number, bool, list, map), type errors, and which value wins. Students follow along: nothing to pay for, nothing to break. |
-| 10 min | `2-locals/` | `git diff --no-index 1-variables 2-locals`. Change the naming rule in one line of `locals.tf` and run `plan` again. |
-| 5 min | `practice-no-aws/` section 6 | `terraform console`: check `local.name_prefix` before you use it. |
-| 15 min | `3-outputs/` | `apply` with `dev.tfvars`, `terraform output`, click `instance_console_url`, then `destroy`. |
-| 5 min | `practice-no-aws/` section 7 | A sensitive output, and why `sensitive` does not mean encrypted. |
-| 15 min | | Questions, practice tasks below, and "where did `terraform output` read that from?", which leads into the next class on state. |
-
-The EC2 instance is the slowest part of the `3-outputs` apply; talk through `outputs.tf` while it runs.
-
-## What every folder builds
+## What both folders build
 
 Five resources, all following one naming rule, `<project>-<environment>-<what it is>`:
 
@@ -39,7 +22,32 @@ Five resources, all following one naming rule, `<project>-<environment>-<what it
 
 The instance gets a private IP only. Only the `t3.micro` instance costs money; the VPC, subnets and security group are free.
 
-## Variable, local, output: who decides?
+## Before: what goes wrong
+
+Open [`before/main.tf`](before/main.tf).
+
+| Problem | Where you see it |
+|---|---|
+| For prod you copy the file and change every `dev` to `prod` | `te-kart-dev` is typed 6 times, and `"dev"` once more in the tags. Miss one and a prod resource is named dev. |
+| Nothing stops a costly typo | `instance_type = "t3.micro"` can be changed to `g5.xlarge`, a GPU machine billed every hour. |
+| After apply you open the console | The code never prints the VPC ID or the server's IP. |
+
+## After: the same resources, fixed
+
+```text
+after/
+  versions.tf     terraform {} block (same as before)
+  providers.tf    region and default_tags from variables
+  variables.tf    INPUTS: region, project, environment, instance_type, with validation
+  dev.tfvars      the values for dev
+  prod.tfvars     the values for prod
+  locals.tf       WORKED OUT: name_prefix = "${var.project}-${var.environment}"
+  main.tf         the same five resources, using var. and local.
+  outputs.tf      WHAT YOU GET BACK: vpc_id, instance_id, instance_private_ip,
+                  instance_console_url, name_prefix
+```
+
+Terraform reads every `.tf` file in the folder as one configuration, so the split is only for people.
 
 | | Variable | Local | Output |
 |---|---|---|---|
@@ -47,23 +55,46 @@ The instance gets a private IP only. Only the `t3.micro` instance costs money; t
 | Ask yourself | Is it different for dev and prod? | Is it built from other values? | What do I need after apply? |
 | Written as | `variable "environment" {}` | `locals { name_prefix = ... }` | `output "vpc_id" {}` |
 | Used as | `var.environment` | `local.name_prefix` | `terraform output vpc_id` |
-| In this demo | `environment`, `instance_type` | `name_prefix` | `vpc_id`, `instance_id`, `instance_private_ip` |
+| In this demo | `environment`, `instance_type` | `name_prefix` | `vpc_id`, `instance_console_url`, ... |
 
-`name_prefix` is a local, not a variable: nobody types it. The code builds it from two variables, `"${var.project}-${var.environment}"`.
+`name_prefix` is a local, not a variable: nobody types it. The code builds it from two variables.
 
-## Step by step
+The same resource, before and after:
 
-Run the commands inside the folder for that step. See exactly what changed between two steps with `git diff --no-index 1-variables 2-locals`.
+```hcl
+# before/main.tf
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+  tags = {
+    Name = "te-kart-dev-vpc"
+  }
+}
 
-### Step 0: before
+# after/main.tf
+resource "aws_vpc" "main" {
+  cidr_block = "10.0.0.0/16"
+  tags = {
+    Name = "${local.name_prefix}-vpc"
+  }
+}
+```
 
-Read [`0-before/main.tf`](0-before/main.tf). `te-kart-dev` is typed 6 times. For prod you copy the file and change every `dev` to `prod`, and miss one.
-
-### Step 1: variables
+See every change at once:
 
 ```bash
-cd 1-variables
+git diff --no-index before/main.tf after/main.tf
+```
+
+## Run the after folder
+
+```bash
+cd after
 terraform init
+```
+
+### 1. Variables: Terraform asks for a required value
+
+```bash
 terraform plan
 ```
 
@@ -83,7 +114,7 @@ terraform plan -var-file="dev.tfvars"
 terraform plan -var-file="prod.tfvars"    # same code: names say prod, size is t3.small
 ```
 
-Validation stops a costly mistake before anything is created:
+### 2. Validation stops a costly mistake before anything is created
 
 ```bash
 terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
@@ -101,47 +132,25 @@ The command line wins over a file:
 terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"   # plan shows t3.small
 ```
 
-Now open [`1-variables/main.tf`](1-variables/main.tf): `"${var.project}-${var.environment}"` is typed 6 times. Imagine 100 resources.
+### 3. Locals: change the naming rule in one place
 
-### Step 2: locals
-
-[`2-locals/locals.tf`](2-locals/locals.tf):
+In [`after/locals.tf`](after/locals.tf), change
 
 ```hcl
-locals {
-  name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
-}
+name_prefix = "${var.project}-${var.environment}"
 ```
 
-In `main.tf`, all 6 copies became `local.name_prefix`:
+to
 
 ```hcl
-resource "aws_vpc" "main" {
-  cidr_block = "10.0.0.0/16"
-
-  tags = {
-    Name = "${local.name_prefix}-vpc"
-  }
-}
+name_prefix = "${var.environment}-${var.project}"
 ```
 
-`variables.tf` did not change: locals do not replace variables, they are built from them.
+and run `terraform plan -var-file="dev.tfvars"` again. All five names become `dev-te-kart-...`. In `before/` you would edit 6 lines. Put the line back.
+
+### 4. Outputs: apply and read what was built
 
 ```bash
-cd ../2-locals
-terraform init
-terraform plan -var-file="dev.tfvars"
-```
-
-The plan is the same as step 1. Locals change how the code reads, not what it builds. Want names like `dev-te-kart-vpc`? Change one line in `locals.tf`, and every resource follows.
-
-### Step 3: outputs
-
-`main.tf` is the same as step 2. The new file is [`3-outputs/outputs.tf`](3-outputs/outputs.tf).
-
-```bash
-cd ../3-outputs
-terraform init
 terraform apply -var-file="dev.tfvars"
 terraform output
 terraform output -raw instance_private_ip
@@ -149,9 +158,9 @@ terraform output -raw instance_private_ip
 
 Before `apply`, the plan already shows outputs built only from variables, such as `name_prefix = "te-kart-dev"`. Values AWS gives out, such as the VPC ID, show `(known after apply)`.
 
-Two outputs in this folder are worth pointing at:
+Two outputs are worth pointing at:
 
-- `instance_console_url` is built from a variable and a resource attribute: `"https://${var.region}.console.aws.amazon.com/ec2/home?region=${var.region}#InstanceDetails:instanceId=${aws_instance.app.id}"`. Click it after apply and the server's page opens in the console. An output does not have to be one attribute copied out.
+- `instance_console_url` is built from a variable and a resource attribute. Click it after apply and the server's page opens in the console. An output does not have to be one attribute copied out.
 - `name_prefix` is a local. Any value Terraform knows can be an output.
 
 Check the console: every resource has its `te-kart-dev-...` name and the `Project`, `Environment` and `ManagedBy` tags from `default_tags`.
@@ -161,6 +170,18 @@ Clean up with the same var file:
 ```bash
 terraform destroy -var-file="dev.tfvars"
 ```
+
+## Class plan (about 90 minutes)
+
+| Time | Where | What to show |
+|---|---|---|
+| 10 min | `before/` | Ask: "Your manager wants the same setup for prod. What do you change?" Count the `te-kart-dev`s together, and point at `t3.micro` and the missing IDs. |
+| 10 min | `after/` file list | Walk through the files: inputs, worked out, resources, what you get back. Show `git diff --no-index before/main.tf after/main.tf`. |
+| 20 min | `after/` sections 1 and 2 | The prompt, `dev.tfvars` vs `prod.tfvars`, the `g5.xlarge` error, `-var` wins. |
+| 15 min | `practice-no-aws/` sections 1 to 5 | The other types (number, bool, list, map), type errors, and which value wins. Students follow along with nothing to pay for. |
+| 5 min | `after/` section 3 | Change the naming rule in one line. |
+| 15 min | `after/` section 4 | `apply`, `terraform output`, click `instance_console_url`, `destroy`. Talk through `outputs.tf` while the EC2 instance starts. |
+| 15 min | | Questions, practice tasks below, and "where did `terraform output` read that from?", which leads into the next class on state. |
 
 ## If plan fails with "UnauthorizedOperation ... ec2:DescribeImages"
 
