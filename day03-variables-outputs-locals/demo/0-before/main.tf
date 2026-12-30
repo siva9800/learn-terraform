@@ -1,11 +1,14 @@
 # STEP 0: BEFORE. Every value is typed into the code.
-# It creates a small website: a security group, an EC2 web server and an S3 bucket.
+#
+# It builds the te-kart network and one app server:
+#   VPC, public subnet, private subnet, internet gateway, public route table,
+#   security group, and an EC2 instance in the PRIVATE subnet.
 #
 # Read it as a team that must run it for dev AND prod:
-#   - For prod you copy this file and change "dev" to "prod" in many places.
+#   - For prod you copy this file and change "dev" to "prod" in 8 places,
+#     and the network ranges too. Miss one and prod is named or wired wrong.
 #   - Nothing stops someone typing a costly instance size.
-#   - The bucket name clashes for the next person (bucket names are global).
-#   - After apply you open the console to find the server's IP.
+#   - After apply you open the console to find the IDs and the server's IP.
 #
 # Step 1 fixes the values that change, with VARIABLES.
 
@@ -32,7 +35,9 @@ provider "aws" {
   }
 }
 
-# Look up the latest Amazon Linux 2023 image (Day 2)
+# Data blocks READ from AWS (Day 2)
+
+# Latest Amazon Linux 2023 image
 data "aws_ami" "amazon_linux" {
   most_recent = true
   owners      = ["amazon"]
@@ -43,51 +48,106 @@ data "aws_ami" "amazon_linux" {
   }
 }
 
-resource "aws_security_group" "web" {
-  name        = "te-kart-dev-web-sg"
-  description = "Allow HTTP to the web server"
+# Availability zones that are up in this region; we use the first one
+data "aws_availability_zones" "available" {
+  state = "available"
+}
+
+# ---------------- Network ----------------
+
+resource "aws_vpc" "main" {
+  cidr_block           = "10.0.0.0/16"
+  enable_dns_hostnames = true
 
   tags = {
-    Name = "te-kart-dev-web-sg"
+    Name = "te-kart-dev-vpc"
   }
 }
 
-resource "aws_vpc_security_group_ingress_rule" "http" {
-  security_group_id = aws_security_group.web.id
-  cidr_ipv4         = "0.0.0.0/0"
+# Public subnet: has a route to the internet gateway
+resource "aws_subnet" "public" {
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = "10.0.1.0/24"
+  availability_zone = data.aws_availability_zones.available.names[0]
+
+  tags = {
+    Name = "te-kart-dev-public-subnet"
+  }
+}
+
+# Private subnet: no route to the internet, nothing outside the VPC can reach it
+resource "aws_subnet" "private" {
+  vpc_id            = aws_vpc.main.id
+  cidr_block        = "10.0.2.0/24"
+  availability_zone = data.aws_availability_zones.available.names[0]
+
+  tags = {
+    Name = "te-kart-dev-private-subnet"
+  }
+}
+
+resource "aws_internet_gateway" "main" {
+  vpc_id = aws_vpc.main.id
+
+  tags = {
+    Name = "te-kart-dev-igw"
+  }
+}
+
+resource "aws_route_table" "public" {
+  vpc_id = aws_vpc.main.id
+
+  route {
+    cidr_block = "0.0.0.0/0"
+    gateway_id = aws_internet_gateway.main.id
+  }
+
+  tags = {
+    Name = "te-kart-dev-public-rt"
+  }
+}
+
+resource "aws_route_table_association" "public" {
+  subnet_id      = aws_subnet.public.id
+  route_table_id = aws_route_table.public.id
+}
+
+# The private subnet keeps the VPC's main route table, which only routes inside the VPC.
+
+# ---------------- Server ----------------
+
+resource "aws_security_group" "app" {
+  name        = "te-kart-dev-sg"
+  description = "App server: allow the app port from inside the VPC only"
+  vpc_id      = aws_vpc.main.id
+
+  tags = {
+    Name = "te-kart-dev-sg"
+  }
+}
+
+resource "aws_vpc_security_group_ingress_rule" "app" {
+  security_group_id = aws_security_group.app.id
+  cidr_ipv4         = aws_vpc.main.cidr_block # only from inside our own VPC
   from_port         = 80
   to_port           = 80
   ip_protocol       = "tcp"
 }
 
 resource "aws_vpc_security_group_egress_rule" "all" {
-  security_group_id = aws_security_group.web.id
+  security_group_id = aws_security_group.app.id
   cidr_ipv4         = "0.0.0.0/0"
-  ip_protocol       = "-1" # all traffic out, so the server can install nginx
+  ip_protocol       = "-1"
 }
 
-resource "aws_instance" "web" {
+# The server sits in the PRIVATE subnet: it gets a private IP only, no public IP
+resource "aws_instance" "app" {
   ami                    = data.aws_ami.amazon_linux.id
   instance_type          = "t3.micro"
-  vpc_security_group_ids = [aws_security_group.web.id]
-
-  # Runs once at first boot: install nginx and write a one-line web page
-  user_data = <<-EOT
-    #!/bin/bash
-    dnf install -y nginx
-    echo "<h1>te-kart-dev web server</h1>" > /usr/share/nginx/html/index.html
-    systemctl enable --now nginx
-  EOT
+  subnet_id              = aws_subnet.private.id
+  vpc_security_group_ids = [aws_security_group.app.id]
 
   tags = {
-    Name = "te-kart-dev-web"
-  }
-}
-
-resource "aws_s3_bucket" "assets" {
-  bucket = "te-kart-dev-assets-98534214"
-
-  tags = {
-    Name = "te-kart-dev-assets"
+    Name = "te-kart-dev-ec2"
   }
 }
