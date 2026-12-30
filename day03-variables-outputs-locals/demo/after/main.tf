@@ -1,6 +1,6 @@
 # AFTER: the same five resources as before/main.tf, with nothing typed in twice.
 #   var.instance_type   comes from variables.tf (value from dev.tfvars or prod.tfvars)
-#   local.name_prefix   comes from locals.tf    (built from var.project and var.environment)
+#   local.name_prefix   comes from the locals block below (built from var.project and var.environment)
 #   what to print after apply is in outputs.tf
 
 # Latest Amazon Linux 2023 image (data block, Day 2)
@@ -12,6 +12,15 @@ data "aws_ami" "amazon_linux" {
     name   = "name"
     values = ["al2023-ami-2023.*-x86_64"]
   }
+}
+
+# LOCALS = WORKED OUT INSIDE THE CODE. Nobody passes these in.
+# Ask: "Is this built from other values?"  Yes -> it is a local.
+# The block is called "locals"; you use one as "local.<name>".
+locals {
+  # Built from two variables. Written once here, used 6 times below.
+  # Change the naming rule here and every resource follows.
+  name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
 }
 
 resource "aws_vpc" "main" {

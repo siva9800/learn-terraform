@@ -41,8 +41,8 @@ after/
   variables.tf    INPUTS: region, project, environment, instance_type, with validation
   dev.tfvars      the values for dev
   prod.tfvars     the values for prod
-  locals.tf       WORKED OUT: name_prefix = "${var.project}-${var.environment}"
-  main.tf         the same five resources, using var. and local.
+  main.tf         WORKED OUT: a locals block with name_prefix, right above
+                  the same five resources, which use var. and local.
   outputs.tf      WHAT YOU GET BACK: vpc_id, instance_id, instance_private_ip,
                   instance_console_url, name_prefix
 ```
@@ -134,7 +134,7 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=t3.small"   # plan sho
 
 ### 3. Locals: change the naming rule in one place
 
-In [`after/locals.tf`](after/locals.tf), change
+In the `locals` block at the top of [`after/main.tf`](after/main.tf), change
 
 ```hcl
 name_prefix = "${var.project}-${var.environment}"
@@ -176,7 +176,7 @@ terraform destroy -var-file="dev.tfvars"
 | Time | Where | What to show |
 |---|---|---|
 | 10 min | `before/` | Ask: "Your manager wants the same setup for prod. What do you change?" Count the `te-kart-dev`s together, and point at `t3.micro` and the missing IDs. |
-| 10 min | `after/` file list | Walk through the files: inputs, worked out, resources, what you get back. Show `git diff --no-index before/main.tf after/main.tf`. |
+| 10 min | `after/` file list | Walk through the files: inputs, then `main.tf` (the `locals` block, then the resources that use it), then what you get back. Show `git diff --no-index before/main.tf after/main.tf`. |
 | 20 min | `after/` sections 1 and 2 | The prompt, `dev.tfvars` vs `prod.tfvars`, the `g5.xlarge` error, `-var` wins. |
 | 15 min | `practice-no-aws/` sections 1 to 5 | The other types (number, bool, list, map), type errors, and which value wins. Students follow along with nothing to pay for. |
 | 5 min | `after/` section 3 | Change the naming rule in one line. |

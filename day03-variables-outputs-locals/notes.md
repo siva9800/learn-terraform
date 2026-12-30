@@ -515,7 +515,7 @@ Variables and locals both give a name to a value, which is why they get mixed up
 | Used as | `var.environment` | `local.name_prefix` (the block is `locals`, the use is `local.`) |
 | Can you set it with `-var` or a `.tfvars` file? | Yes | No, never |
 
-**Locals do not replace variables. They are built from them.** In the class demo, `variables.tf` is exactly the same in step 1 and step 2. Step 2 only adds a `locals.tf`.
+**Locals do not replace variables. They are built from them.** In the class demo, `name_prefix` is built from `var.project` and `var.environment`, and both are still declared in `variables.tf`.
 
 ### The problem locals solve
 
@@ -529,7 +529,7 @@ te-kart-dev-sg
 te-kart-dev-ec2
 ```
 
-After step 1 (variables), the demo's `main.tf` works for dev and prod, but look at it:
+With variables but no locals, `main.tf` works for dev and prod, but look at it:
 
 ```hcl
 resource "aws_vpc" "main" {
@@ -555,14 +555,14 @@ resource "aws_subnet" "public" {
 ### The fix: write it once
 
 ```hcl
-# locals.tf
+# main.tf, at the top
 locals {
   name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
 }
 ```
 
 ```hcl
-# main.tf, step 2
+# main.tf, the resources below it
 resource "aws_vpc" "main" {
   cidr_block = "10.0.0.0/16"
 
@@ -624,8 +624,7 @@ The class demo's [`demo/after/`](demo/after/) folder puts it all together. Every
 | `providers.tf` | `provider "aws"` with region and `default_tags` from variables | Day 2 + variables |
 | `variables.tf` | `region`, `project`, `environment`, `instance_type`, with validation | Inputs |
 | `dev.tfvars`, `prod.tfvars` | The values for each environment | Inputs |
-| `locals.tf` | `name_prefix` | Worked out once |
-| `main.tf` | AMI lookup, VPC, public subnet, private subnet, security group, EC2 in the private subnet | Resources |
+| `main.tf` | A `locals` block with `name_prefix` (worked out once), then the AMI lookup, VPC, public subnet, private subnet, security group, EC2 in the private subnet | Locals and resources |
 | `outputs.tf` | `vpc_id`, `instance_id`, `instance_private_ip`, `instance_console_url`, `name_prefix` | What you get back |
 
 Terraform reads every `.tf` file in the folder as one configuration, so the split is only for people.
