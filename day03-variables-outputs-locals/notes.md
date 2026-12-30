@@ -4,7 +4,7 @@
 
 > **Interactive demo:** [Variable Precedence animation](https://siva9800.github.io/devops-animations/terraform/variable-precedence.html) - watch which value wins when the same variable is set in several places.
 
-> **Class demo code:** [demo/](demo/) builds five resources (VPC, public subnet, private subnet, security group, and an EC2 instance in the private subnet) in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before.
+> **Class demo code:** [demo/](demo/) builds five resources (VPC, public subnet, private subnet, security group, and an EC2 instance in the private subnet) in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before. To try every variable type, which value wins, validation and sensitive values without AWS or cost, use [`demo/practice-no-aws/`](demo/practice-no-aws/).
 
 ---
 

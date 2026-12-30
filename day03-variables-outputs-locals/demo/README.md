@@ -8,6 +8,22 @@ You already know what Terraform is, how to write a resource, and how to run `ini
 | [`1-variables/`](1-variables/) | `variables.tf`, `dev.tfvars`, `prod.tfvars` | How do I give different values for dev and prod? |
 | [`2-locals/`](2-locals/) | `locals.tf` | How do I stop typing the same thing again and again? |
 | [`3-outputs/`](3-outputs/) | `outputs.tf` | How do I see the IDs and the IP after apply, without the console? |
+| [`practice-no-aws/`](practice-no-aws/) | No AWS at all | Every variable type, which value wins, validation, `sensitive`, the console. Runs in a second, costs nothing. |
+
+## Class plan (about 90 minutes)
+
+| Time | Folder | What to show |
+|---|---|---|
+| 5 min | `0-before/` | Open `main.tf`. Ask: "Your manager wants the same setup for prod. What do you change?" Count the `te-kart-dev`s together (6). |
+| 20 min | `1-variables/` | `plan` with no values (the prompt), then `dev.tfvars` vs `prod.tfvars`, then the `g5.xlarge` validation error. |
+| 15 min | `practice-no-aws/` sections 1 to 5 | The other types (number, bool, list, map), type errors, and which value wins. Students follow along: nothing to pay for, nothing to break. |
+| 10 min | `2-locals/` | `git diff --no-index 1-variables 2-locals`. Change the naming rule in one line of `locals.tf` and run `plan` again. |
+| 5 min | `practice-no-aws/` section 6 | `terraform console`: check `local.name_prefix` before you use it. |
+| 15 min | `3-outputs/` | `apply` with `dev.tfvars`, `terraform output`, click `instance_console_url`, then `destroy`. |
+| 5 min | `practice-no-aws/` section 7 | A sensitive output, and why `sensitive` does not mean encrypted. |
+| 15 min | | Questions, practice tasks below, and "where did `terraform output` read that from?", which leads into the next class on state. |
+
+The EC2 instance is the slowest part of the `3-outputs` apply; talk through `outputs.tf` while it runs.
 
 ## What every folder builds
 
@@ -131,6 +147,13 @@ terraform output
 terraform output -raw instance_private_ip
 ```
 
+Before `apply`, the plan already shows outputs built only from variables, such as `name_prefix = "te-kart-dev"`. Values AWS gives out, such as the VPC ID, show `(known after apply)`.
+
+Two outputs in this folder are worth pointing at:
+
+- `instance_console_url` is built from a variable and a resource attribute: `"https://${var.region}.console.aws.amazon.com/ec2/home?region=${var.region}#InstanceDetails:instanceId=${aws_instance.app.id}"`. Click it after apply and the server's page opens in the console. An output does not have to be one attribute copied out.
+- `name_prefix` is a local. Any value Terraform knows can be an output.
+
 Check the console: every resource has its `te-kart-dev-...` name and the `Project`, `Environment` and `ManagedBy` tags from `default_tags`.
 
 Clean up with the same var file:
@@ -149,5 +172,6 @@ The `data "aws_ami"` block asks AWS to list images. Some practice accounts block
 2. Add a second private subnet, `10.0.3.0/24`, named `<prefix>-private-subnet-2`. Use the local.
 3. Make a `staging.tfvars`. What does the plan say, and which block do you change to allow it?
 4. Add an output `vpc_cidr` with the value `aws_vpc.main.cidr_block`.
+5. Do the "Try on your own" tasks in [`practice-no-aws/README.md`](practice-no-aws/README.md).
 
 State (the `terraform.tfstate` file that `apply` creates, and where `terraform output` reads from) has its own day next.
