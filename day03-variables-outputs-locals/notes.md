@@ -4,13 +4,13 @@
 
 > **Interactive demo:** [Variable Precedence animation](https://siva9800.github.io/devops-animations/terraform/variable-precedence.html) - watch which value wins when the same variable is set in several places.
 
-> **Class demo code:** [demo/](demo/) builds the te-kart network (VPC, public and private subnets, internet gateway, route table, security group) and an EC2 server in the private subnet, in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before.
+> **Class demo code:** [demo/](demo/) builds five resources (VPC, public subnet, private subnet, security group, and an EC2 instance in the private subnet) in four steps, one concept per step: `0-before/` (every value typed in), `1-variables/`, `2-locals/`, `3-outputs/`. Each folder changes one thing from the one before.
 
 ---
 
 ## What problem does this solve?
 
-You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. On Day 2 every value was typed straight into `main.tf`: the region, the network ranges, the instance size, the names, the tags. That is fine for one person building one server. Now read the same file as a team that has to run it for dev and for prod:
+You already know what Terraform is, how to write a resource, and how to run `init`, `plan` and `apply`. On Day 2 every value was typed straight into `main.tf`: the region, the instance size, the names, the tags. That is fine for one person building one server. Now read the same file as a team that has to run it for dev and for prod:
 
 | # | Problem with typed-in values | What goes wrong | Fixed by |
 |---|---|---|---|
@@ -288,8 +288,8 @@ terraform plan -var-file="dev.tfvars" -var="instance_type=g5.xlarge"
 ```text
 Error: Invalid value for variable
 
-  on variables.tf line 46:
-  46: variable "instance_type" {
+  on variables.tf line 28:
+  28: variable "instance_type" {
     ├────────────────
     │ var.instance_type is "g5.xlarge"
 
@@ -519,14 +519,12 @@ Variables and locals both give a name to a value, which is why they get mixed up
 
 ### The problem locals solve
 
-We build the te-kart network with a standard naming rule, `<project>-<environment>-<what it is>`:
+We build five resources with one naming rule, `<project>-<environment>-<what it is>`:
 
 ```text
 te-kart-dev-vpc
 te-kart-dev-public-subnet
 te-kart-dev-private-subnet
-te-kart-dev-igw
-te-kart-dev-public-rt
 te-kart-dev-sg
 te-kart-dev-ec2
 ```
@@ -535,7 +533,7 @@ After step 1 (variables), the demo's `main.tf` works for dev and prod, but look 
 
 ```hcl
 resource "aws_vpc" "main" {
-  cidr_block = var.vpc_cidr
+  cidr_block = "10.0.0.0/16"
 
   tags = {
     Name = "${var.project}-${var.environment}-vpc"
@@ -544,49 +542,29 @@ resource "aws_vpc" "main" {
 
 resource "aws_subnet" "public" {
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnet_cidr
+  cidr_block = "10.0.1.0/24"
 
   tags = {
     Name = "${var.project}-${var.environment}-public-subnet"
   }
 }
-
-resource "aws_subnet" "private" {
-  vpc_id     = aws_vpc.main.id
-  cidr_block = var.private_subnet_cidr
-
-  tags = {
-    Name = "${var.project}-${var.environment}-private-subnet"
-  }
-}
-
-resource "aws_vpc_security_group_ingress_rule" "app" {
-  from_port = 80
-  to_port   = 80
-  ...
-}
 ```
 
-`"${var.project}-${var.environment}"` is typed 8 times in the file, and `80` twice. Now imagine 100 resources. If the team decides names should read `dev-te-kart-vpc`, someone edits 100 lines and misses one.
+`"${var.project}-${var.environment}"` is typed 6 times in the file. Now imagine 100 resources. If the team decides names should read `dev-te-kart-vpc`, someone edits 100 lines and misses one.
 
-### The fix: name it once
+### The fix: write it once
 
 ```hcl
 # locals.tf
 locals {
-  # Built from two variables. Nobody types it in.
   name_prefix = "${var.project}-${var.environment}" # "te-kart-dev" or "te-kart-prod"
-
-  # A fixed value used in more than one place. Not a variable: the app listens
-  # on port 80 in every environment, so nobody should change it per run.
-  app_port = 80
 }
 ```
 
 ```hcl
 # main.tf, step 2
 resource "aws_vpc" "main" {
-  cidr_block = var.vpc_cidr
+  cidr_block = "10.0.0.0/16"
 
   tags = {
     Name = "${local.name_prefix}-vpc"
@@ -595,33 +573,24 @@ resource "aws_vpc" "main" {
 
 resource "aws_subnet" "public" {
   vpc_id     = aws_vpc.main.id
-  cidr_block = var.public_subnet_cidr
+  cidr_block = "10.0.1.0/24"
 
   tags = {
     Name = "${local.name_prefix}-public-subnet"
   }
 }
-
-resource "aws_vpc_security_group_ingress_rule" "app" {
-  from_port = local.app_port
-  to_port   = local.app_port
-  ...
-}
 ```
 
 Run `terraform plan` in step 1 and in step 2 with the same values: the plans are the same. Locals change how the code reads, not what it builds. The naming rule now lives on one line: change it there and every resource follows.
 
-Notice the CIDR ranges stay variables (`var.vpc_cidr`). Dev uses `10.0.0.0/16` and prod uses `10.1.0.0/16`, so they are inputs, not locals.
-
-### Variable or local? Five quick ones
+### Variable or local? Four quick ones
 
 | Value | Answer | Why |
 |---|---|---|
 | `environment` (dev or prod) | Variable | The person running Terraform chooses it |
-| `vpc_cidr` (`10.0.0.0/16` in dev, `10.1.0.0/16` in prod) | Variable | Different per environment, so it comes from the `.tfvars` file |
+| `instance_type` (`t3.micro` in dev, `t3.small` in prod) | Variable | Different per environment, so it comes from the `.tfvars` file |
 | `name_prefix` (`te-kart-dev`) | Local | Built from `project` and `environment` |
-| `app_port` (80) | Local | Fixed, the same everywhere, used twice |
-| A value used only once, never changes | Neither | Just write it where it is used. A local for one use only adds a jump for the reader. |
+| `"10.0.0.0/16"`, used once | Neither | Just write it where it is used. A local for one use only adds a jump for the reader. |
 
 ### Locals and tags
 
@@ -653,19 +622,19 @@ The class demo ends in [`demo/3-outputs/`](demo/3-outputs/). Every file has one 
 |---|---|---|
 | `versions.tf` | `terraform {}` block | Day 2 |
 | `providers.tf` | `provider "aws"` with region and `default_tags` from variables | Day 2 + variables |
-| `variables.tf` | `region`, `project`, `environment`, `vpc_cidr`, `public_subnet_cidr`, `private_subnet_cidr`, `instance_type`, with validation | Inputs |
+| `variables.tf` | `region`, `project`, `environment`, `instance_type`, with validation | Inputs |
 | `dev.tfvars`, `prod.tfvars` | The values for each environment | Inputs |
-| `locals.tf` | `name_prefix`, `app_port` | Worked out once |
-| `main.tf` | AMI and availability zone lookups, VPC, public and private subnets, internet gateway, public route table, security group and its two rules, EC2 server in the private subnet | Resources |
-| `outputs.tf` | `vpc_id`, `public_subnet_id`, `private_subnet_id`, `instance_id`, `instance_private_ip` | What you get back |
+| `locals.tf` | `name_prefix` | Worked out once |
+| `main.tf` | AMI lookup, VPC, public subnet, private subnet, security group, EC2 in the private subnet | Resources |
+| `outputs.tf` | `vpc_id`, `instance_id`, `instance_private_ip` | What you get back |
 
 Terraform reads every `.tf` file in the folder as one configuration, so the split is only for people.
 
 ```mermaid
 flowchart LR
-    T["dev.tfvars<br/>environment = dev<br/>instance_type = t3.micro"] --> V["Variables<br/>var.environment<br/>var.vpc_cidr<br/>var.instance_type"]
-    V --> L["Locals<br/>local.name_prefix<br/>local.app_port"]
-    V --> R["Resources<br/>VPC, subnets, gateway,<br/>route table, SG, EC2"]
+    T["dev.tfvars<br/>environment = dev<br/>instance_type = t3.micro"] --> V["Variables<br/>var.environment<br/>var.instance_type"]
+    V --> L["Locals<br/>local.name_prefix"]
+    V --> R["Resources<br/>VPC, 2 subnets,<br/>SG, EC2"]
     L --> R
     D["data.aws_ami"] --> R
     R --> O["Outputs<br/>vpc_id<br/>instance_private_ip"]
@@ -729,7 +698,7 @@ terraform output -raw instance_private_ip
 terraform destroy -var-file="dev.tfvars"
 ```
 
-**Success check:** dev builds `te-kart-dev-vpc` (`10.0.0.0/16`), both subnets, the gateway, the route table, `te-kart-dev-sg` and a `t3.micro` named `te-kart-dev-ec2` with a private IP from `10.0.2.0/24` and no public IP; the prod plan shows `te-kart-prod` names, `10.1.0.0/16` and `t3.small`; both commands in step 4 fail with your error messages; in step 5 the plan shows `t3.small`; every resource in the console has the `Project`, `Environment` and `ManagedBy` tags from `default_tags`.
+**Success check:** dev builds `te-kart-dev-vpc`, both subnets, `te-kart-dev-sg` and a `t3.micro` named `te-kart-dev-ec2` with a private IP from `10.0.2.0/24`; the prod plan shows `te-kart-prod` names and `t3.small`; both commands in step 4 fail with your error messages; in step 5 the plan shows `t3.small`; every resource in the console has the `Project`, `Environment` and `ManagedBy` tags from `default_tags`.
 
 **Extend it:** add an `owner` variable with no default and add it to `default_tags` as an `Owner` tag; add a second private subnet `10.0.3.0/24` named with `local.name_prefix`.
 
@@ -745,8 +714,8 @@ terraform destroy -var-file="dev.tfvars"
 6. A variable has type `object({ name = string, instance_type = optional(string, "t3.micro") })`. The caller passes `{ name = "api" }`. What value does `instance_type` get, and what would it be with `optional(string)` and no default?
 7. You want to reject a plan where `max_size` is smaller than `min_size`. Where do you write that check, and which Terraform version made it possible?
 8. You wrote `instnce_type = "t3.small"` in `dev.tfvars`, and the plan still shows `t3.micro`. What happened, and where did Terraform tell you?
-9. Why is `vpc_cidr` in the demo a variable, while `name_prefix` is a local?
-10. Port 80 is the same in dev and prod and is used twice. Variable or local, and why?
+9. Why is `instance_type` in the demo a variable, while `name_prefix` is a local?
+10. The VPC range `10.0.0.0/16` is the same in dev and prod and is typed once. Variable, local, or neither?
 
 <details>
 <summary>Answers</summary>
@@ -759,8 +728,8 @@ terraform destroy -var-file="dev.tfvars"
 6. `"t3.micro"`, the default given inside `optional()`. With `optional(string)` and no default it would be `null`.
 7. In a `validation` block on one of the two variables (for example on `max_size`), with `condition = var.max_size >= var.min_size`. Validation rules that refer to other variables work from Terraform 1.9.
 8. The misspelled name does not match any `variable` block, so Terraform ignored it and used the default `t3.micro`. It said so in a `Warning: Value for undeclared variable` in the plan output.
-9. `vpc_cidr` differs between dev (`10.0.0.0/16`) and prod (`10.1.0.0/16`), so it comes from outside: a variable. `name_prefix` is worked out inside the code from `project` and `environment`, so it is a local.
-10. A local. Nobody should change it per run, so it is not an input; it is used in two places, so naming it once avoids typing it twice.
+9. `instance_type` differs between dev (`t3.micro`) and prod (`t3.small`), so it comes from outside: a variable. `name_prefix` is worked out inside the code from `project` and `environment`, so it is a local.
+10. Neither. It is not an input (it never changes per run), and it is used once, so a local would only make the reader jump to another file. Write it where it is used.
 </details>
 
 ---
