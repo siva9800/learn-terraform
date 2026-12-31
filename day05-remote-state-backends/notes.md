@@ -2,7 +2,9 @@
 
 > **Goal:** understand why keeping Terraform state on your laptop breaks the moment a second person joins, learn what a backend is, and set up the modern production standard - an S3 backend with native state locking (`use_lockfile = true`) so a whole team can safely share one source of truth.
 
-> **Interactive demo:** [State Locking animation](https://siva9800.github.io/devops-animations/terraform/state-locking.html) - watch two developers race for the lock and one wait its turn.
+> **Interactive demo:** [State Locking animation](https://siva9800.github.io/devops-animations/terraform/state-locking.html) - watch two developers race for the lock.
+
+> **Class demo code:** [demo/](demo/) has two folders. [`bootstrap/`](demo/bootstrap/) creates the state bucket and then moves its own state into it with `terraform init -migrate-state`. [`app/`](demo/app/) is a project that stores its state in that bucket from the first `init`.
 
 ---
 
@@ -41,7 +43,7 @@ Picture your team's most important document - the master ledger of everything th
 
 - **Local state** is that ledger locked in one person's desk drawer. Only they can read it. If they are on holiday, nobody can work. If their office burns down, the ledger is gone forever. And if two people somehow scribble in it at the same time, you get contradictory entries.
 - **Remote state** is that same ledger kept in a **shared, fireproof filing room** everyone in the company can walk into. It is backed up nightly (versioning), locked in a vault (encryption), and always available.
-- **State locking** is the **"do not disturb - in use" sign** you hang on the door while you are writing in the ledger. Anyone else who wants to write waits until you take the sign down. Nobody ever writes over your entry mid-sentence.
+- **State locking** is the **"do not disturb - in use" sign** you hang on the door while you are writing in the ledger. Anyone else who comes to write sees the sign and is turned away; they come back once you take it down. Nobody ever writes over your entry mid-sentence.
 
 That is the whole idea. A backend gives you the shared fireproof room; locking gives you the do-not-disturb sign.
 
@@ -81,7 +83,7 @@ terraform {
     key          = "network/terraform.tfstate"   # path to the state file inside the bucket
     region       = "us-east-1"                    # region the BUCKET lives in
     encrypt      = true                           # encrypt state at rest
-    use_lockfile = true                           # NATIVE state locking (Terraform 1.10+)
+    use_lockfile = true                           # NATIVE state locking (GA in Terraform 1.11)
   }
 }
 ```
@@ -96,13 +98,13 @@ Reading it line by line:
 
 ### Native locking with `use_lockfile` - the current standard
 
-As of **Terraform 1.10 (released late 2024)**, the S3 backend can lock state **natively**, using a small lock file stored right in the same S3 bucket. You turn it on with a single line:
+The S3 backend can lock state **natively**, using a small lock file stored right in the same S3 bucket. This option was added in **Terraform 1.10.0** (27 November 2024) and became generally available in **Terraform 1.11.0** (27 February 2025), the same release that deprecated the DynamoDB locking arguments. You turn it on with a single line:
 
 ```hcl
 use_lockfile = true
 ```
 
-When someone runs `apply`, Terraform writes a temporary lock object into S3. Anyone else who tries to run at the same time sees that lock and waits. When the first person finishes, the lock is deleted. No extra services, no extra cost, no separate table to manage. **This is the recommended way to lock S3 state in 2026.**
+When someone runs `apply`, Terraform writes a temporary lock object (a `.tflock` file next to your state file) into S3. Anyone else who tries to run at the same time sees that lock and **stops with an error** straight away: `Error acquiring the state lock`. When the first person finishes, the lock is deleted and the second person can run again. No extra services, no separate table to manage. **This is the recommended way to lock S3 state in 2026.**
 
 ### Legacy: DynamoDB locking (deprecated - shown only for awareness)
 
@@ -135,13 +137,23 @@ There is a chicken-and-egg problem. The backend needs an S3 bucket, but Terrafor
 
 The standard solution is a small, separate **bootstrap** configuration that uses the default local backend to create the bucket, with versioning and encryption turned on. You run it once, up front.
 
+Why not just run `aws s3api create-bucket`? Because then the bucket is not in code: nobody can see whether versioning and encryption are on, review a change to them, or build the same bucket in the next account.
+
+But a bootstrap folder has its own small state file, and after the first apply it sits on the laptop of whoever ran it. The fix is to move that state into the bucket it just created:
+
+1. `terraform apply` with no backend block. State is local, because the bucket does not exist yet.
+2. Add a `backend "s3"` block to the bootstrap folder, pointing at the new bucket.
+3. `terraform init -migrate-state`. The bootstrap's own state is copied into the bucket.
+
+Now nothing lives on a laptop, and a later change to the bucket can go through a pipeline like any other project. The pipeline cannot do step 1 itself: `terraform init` needs the bucket to exist, and local state on a pipeline runner is thrown away when the job ends. So one person runs steps 1 to 3, once. The [`demo/bootstrap/`](demo/bootstrap/) folder does exactly this.
+
 ```hcl
 provider "aws" {
   region = "us-east-1"
 }
 
 # The bucket that will hold all our Terraform state.
-# NOTE: aws_s3_bucket has NO region argument - region comes from the provider.
+# No region argument here, so the bucket is created in the provider's region.
 resource "aws_s3_bucket" "state" {
   bucket = "acme-terraform-state-prod"
 }
@@ -170,9 +182,25 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
 Two things to burn into memory:
 
 - **Turn on versioning.** If a bad apply writes garbage into state, versioning lets you roll back to a previous good copy. This has saved countless teams.
-- **The `aws_s3_bucket` resource has no `region` argument.** The bucket's region comes from the **provider** block. A common beginner error is writing `region = "us-east-1"` inside `aws_s3_bucket` - that is invalid and Terraform will reject it. Region goes in the provider (and in the backend block), never inside `aws_s3_bucket`.
+- **Know where the bucket's region comes from.** If you write no `region` inside `aws_s3_bucket`, the bucket is created in the region of the **provider** block. That is what you want here: keep the state bucket in the same region you put in the backend block.
 
-Run this bootstrap config once (`init`, `apply`), and the shared filing room now exists.
+  Older tutorials (written for AWS provider v5) say "`aws_s3_bucket` has no `region` argument, never write one". That was true in v5, where `region` on a bucket was read-only. **In provider v6 it changed:** most resources, including `aws_s3_bucket`, accept an optional `region` argument that means "create and manage this bucket in that region instead of the provider's" (Day 2). To *read* which region a bucket is in, v6 gives you the attribute `bucket_region`:
+
+  ```hcl
+  # Only if you really want the bucket somewhere else (v6+)
+  resource "aws_s3_bucket" "state_eu" {
+    region = "eu-west-1"
+    bucket = "acme-terraform-state-eu"
+  }
+
+  output "state_bucket_region" {
+    value = aws_s3_bucket.state.bucket_region # read-only: where the bucket lives
+  }
+  ```
+
+  Changing `region` on a bucket that already exists replaces it (an S3 bucket cannot move regions), so decide the region before you put state in it.
+
+Run this bootstrap config once (`init`, `apply`), and the shared filing room now exists. Then move its state into the bucket, as described above. The demo also adds an `aws_s3_bucket_public_access_block` and puts the account ID in the bucket name so it is unique.
 
 ---
 
@@ -194,7 +222,13 @@ Do you want to copy existing state to the new backend?
   Enter "yes" to copy and "no" to start with an empty state.
 ```
 
-Type `yes`. Terraform uploads your current state to the S3 bucket. From now on, everyone who runs Terraform in this folder reads and writes that shared state. You can then delete the local `terraform.tfstate` - it is no longer the source of truth.
+Type `yes`. Terraform uploads your current state to the S3 bucket. From now on, everyone who runs Terraform in this folder reads and writes that shared state.
+
+Plain `terraform init` asks this only the first time a folder gets a backend. If the folder already had a backend block and you change it, plain `init` stops with `Error: Backend configuration changed` and tells you to choose: `terraform init -migrate-state` copies the state across, `terraform init -reconfigure` uses the new backend without copying anything. Use `-migrate-state` whenever you mean "move my state", so it works in both cases.
+
+After the copy, the local `terraform.tfstate` is left empty (0 bytes) and the old contents are in `terraform.tfstate.backup`. Terraform uses neither any more. Delete both, because the backup can contain secrets.
+
+In a script, `terraform init -migrate-state -force-copy` answers yes for you. With `-input=false` and no `-force-copy`, init stops with `Error: Can't ask approval for state migration when interactive input is disabled.`
 
 ---
 
@@ -210,17 +244,25 @@ sequenceDiagram
     A->>S: terraform apply - request lock
     S-->>A: Lock acquired (do-not-disturb sign up)
     B->>S: terraform apply - request lock
-    S-->>B: Lock is held by Dev A - please wait
-    Note over B: Dev B blocks and retries
+    S-->>B: Lock is held by Dev A
+    Note over B: Error acquiring the state lock<br/>Dev B's command stops
     A->>S: Write new state, release lock
     S-->>A: Done (sign taken down)
-    B->>S: request lock again
+    B->>S: Dev B runs apply again - request lock
     S-->>B: Lock acquired
     B->>S: Read fresh state, apply, release lock
     S-->>B: Done
 ```
 
-The key insight: Dev B does **not** read stale state and overwrite Dev A's work. B waits until A is completely finished, then reads the fresh, updated state. No corruption is possible. That is the entire point of the do-not-disturb sign.
+The key insight: Dev B does **not** read stale state and overwrite Dev A's work. By default Terraform does not queue Dev B; it refuses straight away with `Error acquiring the state lock` and exits. Dev B runs the command again once A is finished, and then reads the fresh, updated state. No corruption is possible. That is the entire point of the do-not-disturb sign.
+
+If you would rather wait than fail, ask Terraform to keep retrying for a while with `-lock-timeout`:
+
+```bash
+terraform apply -lock-timeout=5m   # retry getting the lock for up to 5 minutes
+```
+
+The default is `-lock-timeout=0s`, which means "try once, then give up". In a CI pipeline, a timeout lets two jobs that start close together wait for each other instead of one of them failing.
 
 If a run crashes and leaves a lock stuck, you can force it off with `terraform force-unlock <LOCK_ID>` - but only when you are certain no one is actually running Terraform, or you reintroduce the very corruption locking prevents.
 
@@ -276,7 +318,7 @@ data "terraform_remote_state" "network" {
 # Use an output the network stack exposed
 resource "aws_instance" "app" {
   ami           = data.aws_ami.amazon_linux.id
-  instance_type = "t2.micro"
+  instance_type = "t3.micro"
   subnet_id     = data.terraform_remote_state.network.outputs.private_subnet_id
 }
 ```
@@ -291,7 +333,7 @@ S3 is the AWS default, but Terraform supports many backends. You do not need to 
 
 | Backend | Cloud / platform | Native locking |
 |---|---|---|
-| `s3` | AWS | `use_lockfile = true` (1.10+) |
+| `s3` | AWS | `use_lockfile = true` (GA in 1.11) |
 | `azurerm` | Azure (Blob Storage) | Built in via blob leases |
 | `gcs` | Google Cloud (Cloud Storage) | Built in |
 | `remote` / HCP Terraform | HashiCorp managed service | Built in, automatic |
@@ -302,7 +344,7 @@ S3 is the AWS default, but Terraform supports many backends. You do not need to 
 
 ## Common Mistakes
 
-1. **Putting `region` inside `aws_s3_bucket`.** That argument does not exist on the resource. Region comes from the `provider` block (and the backend block). Terraform will error if you add it.
+1. **Using `region` on `aws_s3_bucket` without meaning to.** In AWS provider v6, `region` on a bucket is valid and means "build this bucket in that region". If you copied it from somewhere, your state bucket may end up in a different region from the one in your backend block, and changing it later replaces the bucket. Leave `region` out unless you want another region, and read the bucket's location from `bucket_region`.
 2. **Forgetting to enable versioning on the state bucket.** Without it, a corrupted apply has no undo. Always turn on `aws_s3_bucket_versioning`.
 3. **Adding DynamoDB locking to a new project.** It is legacy. Use `use_lockfile = true` instead - same protection, no extra table to run and pay for.
 4. **Committing the local `terraform.tfstate` to Git after migrating.** Once state is in S3, the local file is stale and may leak secrets. Delete it and keep `*.tfstate` in `.gitignore`.
@@ -313,16 +355,17 @@ S3 is the AWS default, but Terraform supports many backends. You do not need to 
 
 ## Hands-On Lab: bootstrap a bucket, migrate state, test locking
 
-You need `aws configure` done and Terraform 1.10 or newer (`terraform -version`).
+You need `aws configure` done and Terraform 1.11 or newer (`terraform -version`).
 
 ```bash
-# --- Part 1: bootstrap the state bucket (local backend) ---
-mkdir tf-bootstrap && cd tf-bootstrap
-# Create main.tf with: provider "aws", aws_s3_bucket,
-# aws_s3_bucket_versioning, and the encryption resource from this lesson.
-# Use a globally unique bucket name.
+# --- Part 1: bootstrap the state bucket, then move its state into it ---
+cd day05-remote-state-backends/demo/bootstrap
 terraform init
-terraform apply        # type yes - the shared bucket now exists
+terraform apply        # type yes - the shared bucket now exists, state is local
+# uncomment the block in backend.tf and put in your bucket name
+terraform init -migrate-state   # type yes - the bootstrap state is now in the bucket
+rm terraform.tfstate terraform.tfstate.backup
+cd ../../..
 
 # --- Part 2: point a real project at the backend ---
 cd ..
@@ -342,16 +385,22 @@ terraform init         # Terraform asks to migrate - type yes
 # Terminal 1:
 terraform apply        # leave it sitting at the "yes?" prompt (lock is held)
 # Terminal 2 (while terminal 1 waits):
-terraform apply        # it reports the state is locked and waits
+terraform apply        # fails at once: "Error acquiring the state lock"
+#                        the "Lock Info" part shows the lock ID and Who holds it
 
-# Finish or cancel terminal 1; terminal 2 then proceeds. Locking confirmed.
+# Now try waiting instead of failing (terminal 2):
+terraform apply -lock-timeout=2m
+# Go back to terminal 1 and type no (or yes). Terminal 1 releases the lock,
+# and terminal 2 gets it and carries on. Locking confirmed.
 
 # --- Clean up ---
 terraform destroy      # in tf-app
-# Then empty and destroy the bucket in tf-bootstrap when fully done.
+# Then in demo/bootstrap: comment the backend block out again, run terraform init -migrate-state
+# to bring the state back to local, then apply and destroy with
+# -var="force_destroy=true". The demo README has the exact steps.
 ```
 
-**Success check:** after Part 2, opening your S3 bucket in the AWS console shows `app/terraform.tfstate`. In Part 3, the second `apply` clearly says the state is locked and waits its turn.
+**Success check:** after Part 2, opening your S3 bucket in the AWS console shows `app/terraform.tfstate`. In Part 3, the plain second `apply` fails with `Error acquiring the state lock`, and the one with `-lock-timeout=2m` waits and then runs once terminal 1 is done.
 
 ---
 
@@ -360,7 +409,7 @@ terraform destroy      # in tf-app
 1. Give two concrete ways local state breaks the moment a second person joins the team.
 2. What two things does a "backend" define?
 3. What is the modern, recommended way to lock S3 state in 2026, and what one line turns it on?
-4. Why must you not put a `region` argument inside an `aws_s3_bucket` resource?
+4. In AWS provider v6, what does `region = "eu-west-1"` inside an `aws_s3_bucket` do, and how do you read which region a bucket is in?
 5. What does the `terraform_remote_state` data source let you do?
 
 <details>
@@ -368,8 +417,8 @@ terraform destroy      # in tf-app
 
 1. Any two of: only one person has the file so teammates see empty state and try to recreate everything; two simultaneous applies overwrite each other and corrupt state; if the laptop dies the state (and Terraform's memory of what it owns) is lost.
 2. Where state is stored (local file, S3, Azure Blob, GCS, HCP) and how operations run (locally or on a remote managed service).
-3. Native locking via a lock file in the same S3 bucket, turned on with `use_lockfile = true` (Terraform 1.10+). DynamoDB locking is the legacy/deprecated approach.
-4. `aws_s3_bucket` has no `region` argument - it is invalid and Terraform rejects it. The bucket's region comes from the `provider` block.
+3. Native locking via a lock file in the same S3 bucket, turned on with `use_lockfile = true` (added in Terraform 1.10, generally available in 1.11). DynamoDB locking is the legacy/deprecated approach.
+4. It creates and manages that bucket in `eu-west-1` even if the provider is set to another region (v6 Enhanced Region Support). Without it, the bucket goes in the provider's region. The read-only attribute `bucket_region` tells you where a bucket lives. Changing `region` later replaces the bucket. (Old v5 tutorials say the argument does not exist; that is out of date.)
 5. Read the outputs of another stack's state file (for example, an app stack reading the network stack's VPC or subnet ID) so stacks can consume each other's results cleanly.
 </details>
 
@@ -381,8 +430,8 @@ terraform destroy      # in tf-app
 - A backend defines where state lives and how operations run. Local is for solo learning; remote is for anything real.
 - The AWS production standard is an S3 backend with `encrypt = true` and `use_lockfile = true` - native locking, no extra services.
 - DynamoDB locking is legacy and deprecated; recognise it in old code, but do not add it to new projects.
-- Bootstrap the bucket first with versioning and encryption; remember `aws_s3_bucket` has no `region` argument.
-- `terraform init` migrates local state to the backend; locking is the do-not-disturb sign that stops two applies from clashing.
+- Bootstrap the bucket first with versioning and encryption; without a `region` argument the bucket goes in the provider's region (v6 allows a per-bucket `region`, and `bucket_region` reports it).
+- `terraform init` migrates local state to the backend; locking is the do-not-disturb sign that stops two applies from clashing. A second apply fails at once with `Error acquiring the state lock` unless you give it `-lock-timeout`.
 - Use `-backend-config` for per-environment state, `terraform_remote_state` to read another stack's outputs, and HCP Terraform when you want state, locking, and RBAC managed for you (Day 15).
 
 **Next up ->** [Day 6 - Expressions and Functions](../day06-expressions-functions/notes.md)

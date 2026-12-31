@@ -25,6 +25,7 @@ By the end of Day 13 you will be able to:
 - Run **tflint** to catch provider-specific mistakes that `validate` misses.
 - Run a **security scanner** (Trivy / Checkov) to flag insecure configuration.
 - Write and run **native `terraform test`** files (`.tftest.hcl`) with `run` blocks, `assert` blocks, and `mock_provider`.
+- Test the failure paths with `expect_failures`, fake values with `override_resource` / `override_data`, run tests in parallel, and export JUnit reports for CI.
 - Know where each check fits in the workflow and CI, and how Terratest compares.
 
 ---
@@ -191,7 +192,7 @@ tflint
 ```hcl
 plugin "aws" {
   enabled = true
-  version = "0.30.0"
+  version = "0.50.0" # latest tflint-ruleset-aws on 27 Dec 2026; check its GitHub releases
   source  = "github.com/terraform-linters/tflint-ruleset-aws"
 }
 
@@ -345,13 +346,15 @@ run "bucket_is_encrypted" {
 
   assert {
     condition = (
-      aws_s3_bucket_server_side_encryption_configuration.this.rule[0].apply_server_side_encryption_by_default[0].sse_algorithm
+      one(aws_s3_bucket_server_side_encryption_configuration.this.rule).apply_server_side_encryption_by_default[0].sse_algorithm
       == "AES256"
     )
     error_message = "Bucket must use AES256 server-side encryption."
   }
 }
 ```
+
+Why `one(...)` and not `rule[0]`? In AWS provider 6.x, `rule` is a **set** of blocks, and a set has no order, so `rule[0]` fails with "Cannot index a set value". `one()` takes the single element out of a set or list that has exactly one item. When an index fails in a test, check whether the block is a set.
 
 Run the whole suite:
 
@@ -383,6 +386,191 @@ run "name_logic_offline" {
   }
 }
 ```
+
+### Going deeper: mocks, overrides and expected failures
+
+`mock_provider` on its own invents random values for every computed attribute. Real tests usually need three more tools. Here they are in one file, `tests/offline.tftest.hcl`. The `main.tf` under test is the bucket module from above with two additions: the `environment` variable has a `validation` block that allows only `dev`, `staging` or `prod` (the Day 3 pattern), and the bucket gets a tag from `data.aws_caller_identity.current.account_id`.
+
+```hcl
+# Fake AWS - no credentials, no network, no real resources.
+mock_provider "aws" {
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "111122223333"
+    }
+  }
+}
+
+variables {
+  bucket_name = "acme-logs"
+  environment = "dev"
+}
+
+# 1. A bad input must be rejected by the variable validation.
+run "rejects_unknown_environment" {
+  command = plan
+
+  variables {
+    environment = "qa"
+  }
+
+  expect_failures = [
+    var.environment,
+  ]
+}
+
+# 2. "Apply" against the mock: Terraform invents fake values for computed
+#    attributes, and override_resource pins the ones we want to check.
+run "outputs_the_bucket_arn" {
+  command = apply
+
+  override_resource {
+    target = aws_s3_bucket.this
+    values = {
+      arn = "arn:aws:s3:::acme-logs-dev"
+    }
+  }
+
+  assert {
+    condition     = output.bucket_arn == "arn:aws:s3:::acme-logs-dev"
+    error_message = "bucket_arn output does not come from the bucket."
+  }
+
+  assert {
+    condition     = aws_s3_bucket.this.tags["OwnerAccount"] == "111122223333"
+    error_message = "OwnerAccount tag must come from aws_caller_identity."
+  }
+}
+```
+
+What each piece does:
+
+| Tool | What it does | Plain-words version |
+|---|---|---|
+| `mock_data` / `mock_resource` inside `mock_provider` | Sets default fake values for one data source or resource type, for every test that uses this mock | "Whenever anyone asks the fake AWS who we are, say account 111122223333." |
+| `override_resource` / `override_data` / `override_module` (1.7+) | Pins the values of one specific resource, data source or whole module call, in one file or one run | "For this one bucket, the ARN is exactly this." |
+| `expect_failures` | The run **passes** only if the listed object fails its own check (a variable `validation`, a `precondition`/`postcondition`, a `check` block, or an output condition) | Testing that the smoke alarm goes off when there is smoke. |
+| `command = apply` with a mock | Runs a full apply against the fake provider, so computed values (IDs, ARNs) exist and outputs can be tested, at zero cost | A dress rehearsal on an empty stage. |
+
+`expect_failures` matters more than it looks. A validation rule that never fires is worse than none, because everyone believes it protects them. Test that bad input is rejected, not only that good input passes.
+
+Output (Terraform 1.17.3, AWS provider 6.75.0, no credentials set):
+
+```
+tests\offline.tftest.hcl... in progress
+  run "rejects_unknown_environment"... pass
+  run "outputs_the_bucket_arn"... pass
+tests\offline.tftest.hcl... tearing down
+tests\offline.tftest.hcl... pass
+
+Success! 2 passed, 0 failed.
+```
+
+> Since Terraform 1.17, mock providers can also fake **ephemeral resources** (the secret readers you meet on Day 16), so a module that reads a password at apply time can still be tested offline.
+
+### `check` blocks: warnings that do not block
+
+A `check` block is an assertion that lives in your normal configuration. If it fails during `plan` or `apply`, Terraform prints a **warning** and carries on, unlike a `precondition` or `validation`, which stop the run. Use it for "this looks wrong, a human should look" rules.
+
+```hcl
+# in main.tf
+check "bucket_naming_convention" {
+  assert {
+    condition     = startswith(aws_s3_bucket.this.bucket, "acme-")
+    error_message = "Company bucket names should start with acme-."
+  }
+}
+```
+
+Inside `terraform test` a failed check counts as a test failure, so you can prove the check works with `expect_failures`:
+
+```hcl
+mock_provider "aws" {}
+
+run "wrong_prefix_trips_the_check" {
+  command = plan
+
+  variables {
+    environment = "dev"
+    bucket_name = "logs"
+  }
+
+  expect_failures = [
+    check.bucket_naming_convention,
+  ]
+}
+```
+
+### Parallel runs and JUnit reports (Terraform 1.12+)
+
+By default, `run` blocks execute one after another. Since 1.12 you can let them overlap. Runs go in parallel only when both have `parallel = true`, they do not read each other's outputs, and they do not share a state file. `state_key` gives each run its own state:
+
+```hcl
+mock_provider "aws" {}
+
+test {
+  parallel = true # runs may overlap if they do not share state
+}
+
+run "dev_name" {
+  state_key = "dev"
+  command   = plan
+
+  variables {
+    environment = "dev"
+    bucket_name = "acme-logs"
+  }
+
+  assert {
+    condition     = aws_s3_bucket.this.bucket == "acme-logs-dev"
+    error_message = "dev bucket name is wrong."
+  }
+}
+
+run "prod_name" {
+  state_key = "prod"
+  command   = plan
+
+  variables {
+    environment = "prod"
+    bucket_name = "acme-logs"
+  }
+
+  assert {
+    condition     = aws_s3_bucket.this.bucket == "acme-logs-prod"
+    error_message = "prod bucket name is wrong."
+  }
+}
+```
+
+In the real run, `prod_name` finished before `dev_name`, which is how you can tell they ran side by side:
+
+```
+tests\parallel.tftest.hcl... in progress
+  run "prod_name"... pass
+  run "dev_name"... pass
+tests\parallel.tftest.hcl... tearing down
+tests\parallel.tftest.hcl... pass
+```
+
+CI systems (GitHub Actions, GitLab, Jenkins) can show test results in their UI if you give them a JUnit XML file:
+
+```bash
+terraform test -junit-xml=results.xml
+```
+
+### Experimental: leave these alone for now
+
+You may see `skip_cleanup` (keep the test's resources after a run) and a `backend` block inside test files in blog posts. In Terraform 1.17.3 they are **experimental**. Using `skip_cleanup` in a normal release build fails with:
+
+```
+The skip_cleanup attribute is only available in experimental builds of
+Terraform.
+```
+
+Do not build a CI pipeline on experimental features. They can change or disappear in any release.
+
+> Every test file in this section was run with `terraform test` on Terraform 1.17.3 with AWS provider 6.75.0 and `mock_provider`, with no AWS credentials.
 
 ### An apply-based test (real infra, then auto-destroy)
 
@@ -435,7 +623,7 @@ Fast, cloud-free checks run on every PR. The expensive apply-based tests run onl
 
 ## A note on Terratest (the older approach)
 
-Before `terraform test` existed, teams reached for **Terratest** - a Go library that runs `terraform apply`, inspects the result with Go code, and then runs `destroy`. It is powerful and still used, especially where you need complex logic or to make live API calls to verify a deployed endpoint.
+Before `terraform test` existed, teams reached for **Terratest** - a Go library that runs `terraform apply`, inspects the result with Go code, and then runs `destroy`. It is still used, especially where you need complex logic or to make live API calls to verify a deployed endpoint.
 
 But it means writing and maintaining **Go code and a Go toolchain** alongside your Terraform. For most modules, the **native `terraform test` is the modern default**: it is built in, uses HCL you already know, and needs no extra language. Reach for Terratest only when native tests genuinely cannot express what you need.
 
@@ -444,6 +632,7 @@ But it means writing and maintaining **Go code and a Go toolchain** alongside yo
 | Language | HCL (`.tftest.hcl`) | Go |
 | Setup | Built into CLI (1.6+) | Go toolchain + library |
 | Offline tests | Yes (`mock_provider`, 1.7+) | No (always applies) |
+| Test the failure path | `expect_failures` | Go code that expects an error |
 | Best for | Most module testing | Complex/custom verification |
 
 ---
@@ -495,6 +684,8 @@ terraform test                         # rung 6
 3. In a `.tftest.hcl` `run` block, what is the difference between `command = plan` and `command = apply`?
 4. What does `mock_provider` give you, and which Terraform version introduced it?
 5. Which security scanner is now folded into Trivy, and what should you run instead?
+6. Your variable `environment` has a `validation` block. How do you write a test that proves `"qa"` is rejected?
+7. What is the difference between a `check` block and a `precondition` when the condition is false?
 
 <details>
 <summary>Answers</summary>
@@ -504,6 +695,8 @@ terraform test                         # rung 6
 3. `command = plan` (the default) runs a plan and asserts against planned values without creating anything - fast and cloud-free. `command = apply` actually creates the resources, runs the asserts, then auto-destroys them - slower and touches real infrastructure.
 4. `mock_provider` lets a test run fully offline with fake resource data - no credentials, no network, no real resources - which is ideal for CI. It arrived in Terraform 1.7.
 5. **tfsec** is deprecated and folded into Trivy. Run `trivy config .` instead.
+6. A `run` block with `variables { environment = "qa" }` and `expect_failures = [var.environment]`. The run passes only if the validation fails.
+7. A failing `precondition` stops the plan or apply with an error. A failing `check` block only prints a warning and Terraform carries on (inside `terraform test` it counts as a failure, so you can test it with `expect_failures`).
 </details>
 
 ---
@@ -514,7 +707,7 @@ terraform test                         # rung 6
 - Climb the **validation ladder** cheapest-first: `fmt` -> `validate` -> `tflint` -> security scan -> policy (Day 15) -> `terraform test` -> plan review.
 - `validate` checks internal consistency only; it never talks to the cloud. `tflint` catches provider-specific errors; Trivy/Checkov flag insecure config.
 - Build correctness into the code first with `variable validation`, `precondition`, and `postcondition`.
-- **`terraform test`** (native, 1.6+) is the centerpiece: `.tftest.hcl` files with `run` blocks, `command = plan` (fast, no cloud) vs `command = apply` (real infra, auto-destroyed), and `assert` blocks with `condition` + `error_message`. Use `mock_provider` (1.7+) for fully offline tests.
+- **`terraform test`** (native, 1.6+) is the centerpiece: `.tftest.hcl` files with `run` blocks, `command = plan` (fast, no cloud) vs `command = apply` (real infra, auto-destroyed), and `assert` blocks with `condition` + `error_message`. Use `mock_provider` (1.7+) for fully offline tests, `override_*` blocks to pin values, `expect_failures` to prove your validations fire, `parallel` runs (1.12+) for speed and `-junit-xml` for CI reports. `skip_cleanup` and test `backend` blocks are still experimental.
 - Terratest (Go) is the older approach; prefer native tests unless you truly need it.
 - In CI: run cheap cloud-free checks on every PR; run apply-based tests on ephemeral infra on the path to main.
 

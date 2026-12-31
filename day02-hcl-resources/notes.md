@@ -26,7 +26,7 @@ By the end of Day 2 you will be able to:
 - Name the main block types and say what each one does.
 - Break a resource block into its three parts: type, local name, body.
 - Pin your Terraform and provider versions in a `terraform {}` block, and explain why pinning matters.
-- Configure the AWS provider with a region and default tags.
+- Configure the AWS provider with a region and default tags, and name the AWS provider v6 changes that break old tutorials.
 - Use `data` sources to read existing infrastructure, and explain how they differ from resources.
 - Wire resources together with implicit dependencies, and reach for `depends_on` only as a last resort.
 - Reference another resource's attributes with `type.name.attribute`.
@@ -77,7 +77,7 @@ That is the whole language. Everything below is just different *block types* bui
 | `variable {}` | Declares an input to make your code reusable (Day 3). |
 | `output {}` | Prints/exports a value after apply (Day 3). |
 | `locals {}` | Named helper values to avoid repetition (Day 3). |
-| `module {}` | Reuses a bundle of resources as one unit (Day 6). |
+| `module {}` | Reuses a bundle of resources as one unit (Day 10). |
 
 Today we focus on `terraform`, `provider`, `resource`, and `data`. The rest arrive on later days.
 
@@ -109,31 +109,35 @@ Before anything else, tell Terraform which version of itself and which providers
 
 ```hcl
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.11"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.0"
     }
   }
 }
 ```
 
-- `required_version = ">= 1.5.0"` - refuse to run on an older Terraform CLI that might not understand your syntax.
+- `required_version = ">= 1.11"` - refuse to run on a Terraform CLI older than 1.11, which might not understand your syntax. We pick 1.11 because that release made S3 state locking without DynamoDB generally available (Day 5) and added write-only arguments for secrets (Day 16). The latest stable Terraform on 27 December 2026 is 1.17.3, and that is what this course is tested with; sections that need a newer version than 1.11 say so.
 - `required_providers` - which plugins to download. `source = "hashicorp/aws"` is the official AWS provider's address in the public registry.
-- `version = "~> 5.0"` - a **pin**. This one means "any 5.x version, but not 6.0." (`~>` is called the pessimistic operator: allow patch and minor bumps, block the next major.)
+- `version = "~> 6.0"` - a **pin**. This one means "any 6.x version, but not 7.0." (`~>` is called the pessimistic operator: only the right-most number you wrote may go up. With two numbers, `6.0`, the minor and patch can rise but the major cannot.) The latest AWS provider on 27 December 2026 is 6.75.0; there is no 7.0 yet.
 
 ### Why pinning matters
 
-Providers release new versions constantly, and major versions (5.0 to 6.0) can *change or remove* arguments. Without a pin, `terraform init` might grab a brand-new provider that breaks your working code overnight - and it breaks for your whole team at once. Pinning to `~> 5.0` says "give me safe updates within version 5, but never silently jump to a version that could break me." The exact resolved version gets recorded in a `.terraform.lock.hcl` file that you *do* commit to Git, so everyone gets the identical provider.
+Providers release new versions constantly, and major versions (5.0 to 6.0) can *change or remove* arguments. Without a pin, `terraform init` might grab a brand-new provider that breaks your working code overnight - and it breaks for your whole team at once. Pinning to `~> 6.0` says "give me safe updates within version 6, but never silently jump to a version that could break me." The exact resolved version gets recorded in a `.terraform.lock.hcl` file that you *do* commit to Git, so everyone gets the identical provider.
 
 | Constraint | Meaning |
 |---|---|
-| `= 5.31.0` | Exactly this version. Most rigid. |
-| `~> 5.0` | Any `5.x` (>= 5.0, < 6.0). Common, safe default. |
-| `~> 5.31` | Any `5.31.x` (>= 5.31, < 5.32). Tighter. |
-| `>= 5.0` | 5.0 or newer, including 6.x. Risky - allows breaking majors. |
+| `= 6.75.0` | Exactly this version. Most rigid. |
+| `~> 6.0` | Any `6.x` (>= 6.0, < 7.0). Common, safe default. |
+| `~> 6.75.0` | Any `6.75.x` patch (>= 6.75.0, < 6.76.0). Tighter. |
+| `>= 6.0` | 6.0 or newer, including 7.x once it exists. Risky - allows breaking majors. |
+
+Watch the number of parts: `~> 6.75` (two parts) still allows every `6.x` from 6.75 up, because only the right-most part you wrote may increase. To lock to patch releases you need three parts, `~> 6.75.0`.
+
+**Moving to a new major version** (for example an old project still on `~> 5.0`): do it on purpose, in two steps. First upgrade to the latest `5.x` and run `terraform plan` until it is clean with no deprecation warnings. Then change the constraint to `~> 6.0`, run `terraform init -upgrade` to download the new provider, read the provider's upgrade guide, and run `plan` again. The AWS provider's [version 6 upgrade guide](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/guides/version-6-upgrade) describes exactly this.
 
 ---
 
@@ -169,7 +173,38 @@ provider "aws" {
 }
 ```
 
-Then a resource can opt in with `provider = aws.europe`. We only introduce this today - the full multi-region pattern comes in a later lesson. For now, know that aliases exist and solve the "more than one region" problem.
+Then a resource can opt in with `provider = aws.europe`. We only introduce this today - the full multi-region pattern comes in a later lesson. For now, know that aliases exist. Since AWS provider v6 there is also a simpler way to use a second region, shown next.
+
+### What changed in AWS provider v6
+
+AWS provider 6.0.0 came out on 18 June 2025, and every example in this course uses `~> 6.0`. Old tutorials (and some code you will inherit) are written for v5. These are the v6 changes you are most likely to trip over:
+
+| Change in v6 | What it means for you |
+|---|---|
+| **`region` on most resources** | Most resources and data sources now accept their own `region` argument. You can build one bucket in Europe while the provider is set to `us-east-1`, with no second provider block. |
+| **`aws_ami` with `most_recent = true` needs `owners`** | The lookup must say whose images to trust: set `owners` (as we do, `["amazon"]`) or filter on `owner-id` or `image-id`. In v5 this was a warning; in v6 it is an error. |
+| **`aws_instance.user_data` is stored as plain text in state** | v5 stored a hash; v6 stores the script itself. Never put passwords or keys in `user_data`. |
+| **`aws_eip` lost the `vpc` argument** | Write `domain = "vpc"` instead of `vpc = true`. |
+| **`data "aws_region"` attribute `name` is deprecated** | Read `data.aws_region.current.region` instead of `.name`. |
+| **`aws_s3_bucket` and `region`** | `region` on a bucket now means "manage this bucket in that region". The read-only attribute that reports the bucket's region is `bucket_region` (Day 5). |
+
+Here is the per-resource `region` in action. The provider builds everything in `us-east-1`, except this one bucket:
+
+```hcl
+provider "aws" {
+  region = "us-east-1"
+}
+
+# Built in Ireland, with no extra provider block
+resource "aws_s3_bucket" "logs_eu" {
+  region = "eu-west-1"
+  bucket = "learn-tf-logs-eu-12345" # bucket names are global: pick your own
+}
+```
+
+Two rules from the provider's own guide: changing `region` on an existing resource **replaces** it (a bucket cannot move between regions), and per-region provider blocks with `alias` still work in v6 and are not deprecated. You still need an aliased provider when the second set of resources lives in a **different AWS account** (different credentials), because `region` only changes the region, not who you log in as.
+
+Source: the AWS provider [version 6 upgrade guide](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/guides/version-6-upgrade) and [Enhanced Region Support guide](https://registry.terraform.io/providers/hashicorp/aws/latest/docs/guides/enhanced-region-support).
 
 ---
 
@@ -327,16 +362,16 @@ Type `exit` to leave. Console reads your current state, so run it after an `appl
 
 ## A realistic multi-resource example
 
-Here is everything wired together: version pinning, a provider with default tags, an AMI lookup, a security group, and an EC2 instance that references that security group. This is correct, modern AWS provider v5 HCL.
+Here is everything wired together: version pinning, a provider with default tags, an AMI lookup, a security group, and an EC2 instance that references that security group. This is correct, modern HCL for AWS provider v6 (checked with `terraform validate` on Terraform 1.17.3 and AWS provider 6.75.0).
 
 ```hcl
 terraform {
-  required_version = ">= 1.5.0"
+  required_version = ">= 1.11"
 
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.0"
     }
   }
 }
@@ -408,7 +443,7 @@ Notice: no ordering instructions anywhere. The two references (`data.aws_ami.ama
 
 ## Common Mistakes
 
-1. **Skipping the `terraform {}` block / not pinning providers.** Without a pin, `terraform init` can pull a breaking provider version and wreck a previously working config. Always pin with `~> 5.0` and commit `.terraform.lock.hcl`.
+1. **Skipping the `terraform {}` block / not pinning providers.** Without a pin, `terraform init` can pull a breaking provider version and wreck a previously working config. Always pin with `~> 6.0` and commit `.terraform.lock.hcl`.
 2. **Using `depends_on` when a reference would do.** If you can express the ordering by referencing an attribute, do that. `depends_on` is a last resort, not a default.
 3. **Confusing `data` and `resource`.** A `data` block reads; it never creates. If you meant to *build* something, use `resource`.
 4. **Forgetting the `data.` prefix.** It is `data.aws_ami.amazon_linux.id`, not `aws_ami.amazon_linux.id`. Data references start with `data.`.
@@ -458,19 +493,23 @@ terraform destroy
 ## Quick Self-Check
 
 1. What are the three parts of a resource block, using `aws_instance.web` as your example?
-2. What does `version = "~> 5.0"` allow and forbid, and why does pinning matter?
+2. What does `version = "~> 6.0"` allow and forbid, and why does pinning matter?
 3. What is the difference between a `data` block and a `resource` block?
 4. How do you create an implicit dependency, and why is it preferred over `depends_on`?
 5. What does Terraform do with independent resources in the dependency graph?
+6. Your provider is set to `us-east-1`. With AWS provider v6, how do you create one S3 bucket in `eu-west-1`, and when would you still need an aliased provider?
+7. You need to move an old project from `~> 5.0` to `~> 6.0`. What are the steps?
 
 <details>
 <summary>Answers</summary>
 
 1. Resource type (`aws_instance` - what kind of thing), local name (`web` - your private nickname), and body (the `{ ... }` arguments). Together `aws_instance.web` is its address.
-2. It allows any `5.x` version (>= 5.0, < 6.0) and forbids the 6.0 major, which could contain breaking changes. Pinning keeps your code reproducible and stops `init` from silently pulling a version that breaks the whole team.
+2. It allows any `6.x` version (>= 6.0, < 7.0) and forbids a future 7.0 major, which could contain breaking changes. Pinning keeps your code reproducible and stops `init` from silently pulling a version that breaks the whole team.
 3. `data` reads existing infrastructure and creates nothing; `resource` creates and manages real infrastructure. Reference data with the `data.` prefix.
 4. Reference another resource's attribute (e.g. `vpc_security_group_ids = [aws_security_group.web.id]`); the reference itself tells Terraform the order. It is preferred because it is self-documenting and Terraform derives the order automatically - `depends_on` is only for ordering that no reference can express.
 5. It builds them in parallel, since nothing forces them to wait on each other.
+6. Add `region = "eu-west-1"` to that `aws_s3_bucket` block; v6 supports a per-resource `region`. You still need a second provider block with `alias` when the resources live in a different AWS account, because `region` changes only the region, not the credentials.
+7. Upgrade to the latest `5.x` first and get a clean `terraform plan` with no deprecation warnings. Then change the constraint to `~> 6.0`, run `terraform init -upgrade`, follow the provider's version 6 upgrade guide, and run `plan` again.
 </details>
 
 ---
@@ -479,8 +518,8 @@ terraform destroy
 
 - HCL is built from three things: blocks, arguments, and expressions.
 - A resource block has three parts: type, local name, and body; `type.name` is its address.
-- The `terraform {}` block pins your Terraform and provider versions - `~> 5.0` gives safe 5.x updates while blocking breaking majors.
-- The `provider {}` block sets the region and `default_tags`; aliases handle multi-region (more later).
+- The `terraform {}` block pins your Terraform and provider versions - `~> 6.0` gives safe 6.x updates while blocking breaking majors.
+- The `provider {}` block sets the region and `default_tags`; aliases handle multi-region and multi-account, and AWS provider v6 also lets a single resource set its own `region`.
 - `data` blocks read existing infrastructure (AMIs, AZs, VPCs); `resource` blocks create it.
 - Wire resources with implicit dependencies via references (`aws_security_group.web.id`); use `depends_on` only as a last resort.
 - Terraform builds a dependency graph, orders resources for you, and runs independent ones in parallel. Explore it all with `terraform console`.

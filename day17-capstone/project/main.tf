@@ -1,16 +1,26 @@
 # main.tf
 terraform {
+  required_version = ">= 1.11"
+
   required_providers {
     aws = {
       source  = "hashicorp/aws"
-      version = "~> 5.0"
+      version = "~> 6.0"
     }
   }
-  required_version = ">= 1.0"
 }
 
 provider "aws" {
   region = var.aws_region
+
+  # Every resource this provider creates gets these tags automatically.
+  default_tags {
+    tags = {
+      Project     = var.project_name
+      Environment = var.environment
+      ManagedBy   = "terraform"
+    }
+  }
 }
 
 # Look up the latest Amazon Linux 2023 image - never hardcode an AMI ID
@@ -67,16 +77,17 @@ module "backend" {
   subnet_id         = module.vpc.private_subnet_ids[0]
   security_group_id = module.security_groups.backend_sg_id
   key_name          = var.key_name
-  user_data         = file("./scripts/backend_userdata.sh")
+  user_data         = file("${path.module}/scripts/backend_userdata.sh")
 }
 
 # RDS Module
+# No password variable: RDS creates the master password and keeps it in
+# AWS Secrets Manager, so it never appears in code, tfvars or state (Day 16).
 module "rds" {
   source = "./modules/rds"
 
   db_name             = var.db_name
   db_username         = var.db_username
-  db_password         = var.db_password
   instance_class      = var.db_instance_class
   allocated_storage   = var.db_allocated_storage
   engine              = var.db_engine
