@@ -362,7 +362,7 @@ You need `aws configure` done and Terraform 1.11 or newer (`terraform -version`)
 cd day05-remote-state-backends/demo/bootstrap
 terraform init
 terraform apply        # type yes - the shared bucket now exists, state is local
-terraform output -raw backend_block > backend.tf
+# uncomment the block in backend.tf and put in your bucket name
 terraform init -migrate-state   # type yes - the bootstrap state is now in the bucket
 rm terraform.tfstate terraform.tfstate.backup
 cd ../../..
@@ -395,7 +395,7 @@ terraform apply -lock-timeout=2m
 
 # --- Clean up ---
 terraform destroy      # in tf-app
-# Then in demo/bootstrap: delete backend.tf, run terraform init -migrate-state
+# Then in demo/bootstrap: comment the backend block out again, run terraform init -migrate-state
 # to bring the state back to local, then apply and destroy with
 # -var="force_destroy=true". The demo README has the exact steps.
 ```

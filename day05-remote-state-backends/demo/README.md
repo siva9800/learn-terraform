@@ -34,29 +34,19 @@ It creates four things: the bucket, versioning, encryption, and a public access 
 ```text
 Outputs:
 
-backend_block = <<EOT
-terraform {
-  backend "s3" {
-    bucket       = "te-kart-tfstate-123456789012"
-    ...
 bucket_name = "te-kart-tfstate-123456789012"
 ```
 
-Right now the state for this bucket is in `bootstrap/terraform.tfstate`, on your laptop.
+Right now the state file for this bucket is `bootstrap/terraform.tfstate`, on your laptop.
 
 ## Step 2: move the bootstrap state into the bucket
 
-Write the backend block Terraform printed into `backend.tf`:
-
-```bash
-terraform output -raw backend_block > backend.tf
-cat backend.tf
-```
+Open [`bootstrap/backend.tf`](bootstrap/backend.tf). Remove the `#` in front of the `terraform { ... }` block and put in your bucket name from step 1:
 
 ```hcl
 terraform {
   backend "s3" {
-    bucket       = "te-kart-tfstate-123456789012"
+    bucket       = "te-kart-tfstate-123456789012" # your bucket name
     key          = "bootstrap/terraform.tfstate"
     region       = "us-east-1"
     encrypt      = true
@@ -65,9 +55,9 @@ terraform {
 }
 ```
 
-On Windows PowerShell, copy the printed block into `backend.tf` by hand instead of using `>`.
+The bucket name has to be typed in: a backend block cannot use variables or resource values.
 
-Now move the state:
+Now move the state file into the bucket:
 
 ```bash
 terraform init -migrate-state
@@ -144,7 +134,7 @@ terraform destroy
 
 # 2. Move the bootstrap state back to local
 cd ../bootstrap
-rm backend.tf                  # or git checkout backend.tf to get the commented version back
+# put the # back in front of the block in backend.tf
 terraform init -migrate-state  # answer yes
 
 # 3. Allow deleting a bucket that still has old state versions, then destroy
