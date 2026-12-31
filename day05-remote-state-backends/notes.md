@@ -4,6 +4,8 @@
 
 > **Interactive demo:** [State Locking animation](https://siva9800.github.io/devops-animations/terraform/state-locking.html) - watch two developers race for the lock.
 
+> **Class demo code:** [demo/](demo/) has two folders. [`bootstrap/`](demo/bootstrap/) creates the state bucket and then moves its own state into it with `terraform init -migrate-state`. [`app/`](demo/app/) is a project that stores its state in that bucket from the first `init`.
+
 ---
 
 ## What problem does this solve?
@@ -135,6 +137,16 @@ There is a chicken-and-egg problem. The backend needs an S3 bucket, but Terrafor
 
 The standard solution is a small, separate **bootstrap** configuration that uses the default local backend to create the bucket, with versioning and encryption turned on. You run it once, up front.
 
+Why not just run `aws s3api create-bucket`? Because then the bucket is not in code: nobody can see whether versioning and encryption are on, review a change to them, or build the same bucket in the next account.
+
+But a bootstrap folder has its own small state file, and after the first apply it sits on the laptop of whoever ran it. The fix is to move that state into the bucket it just created:
+
+1. `terraform apply` with no backend block. State is local, because the bucket does not exist yet.
+2. Add a `backend "s3"` block to the bootstrap folder, pointing at the new bucket.
+3. `terraform init -migrate-state`. The bootstrap's own state is copied into the bucket.
+
+Now nothing lives on a laptop, and a later change to the bucket can go through a pipeline like any other project. The pipeline cannot do step 1 itself: `terraform init` needs the bucket to exist, and local state on a pipeline runner is thrown away when the job ends. So one person runs steps 1 to 3, once. The [`demo/bootstrap/`](demo/bootstrap/) folder does exactly this.
+
 ```hcl
 provider "aws" {
   region = "us-east-1"
@@ -188,7 +200,7 @@ Two things to burn into memory:
 
   Changing `region` on a bucket that already exists replaces it (an S3 bucket cannot move regions), so decide the region before you put state in it.
 
-Run this bootstrap config once (`init`, `apply`), and the shared filing room now exists.
+Run this bootstrap config once (`init`, `apply`), and the shared filing room now exists. Then move its state into the bucket, as described above. The demo also adds an `aws_s3_bucket_public_access_block` and puts the account ID in the bucket name so it is unique.
 
 ---
 
@@ -210,7 +222,13 @@ Do you want to copy existing state to the new backend?
   Enter "yes" to copy and "no" to start with an empty state.
 ```
 
-Type `yes`. Terraform uploads your current state to the S3 bucket. From now on, everyone who runs Terraform in this folder reads and writes that shared state. You can then delete the local `terraform.tfstate` - it is no longer the source of truth.
+Type `yes`. Terraform uploads your current state to the S3 bucket. From now on, everyone who runs Terraform in this folder reads and writes that shared state.
+
+Plain `terraform init` asks this only the first time a folder gets a backend. If the folder already had a backend block and you change it, plain `init` stops with `Error: Backend configuration changed` and tells you to choose: `terraform init -migrate-state` copies the state across, `terraform init -reconfigure` uses the new backend without copying anything. Use `-migrate-state` whenever you mean "move my state", so it works in both cases.
+
+After the copy, the local `terraform.tfstate` is left empty (0 bytes) and the old contents are in `terraform.tfstate.backup`. Terraform uses neither any more. Delete both, because the backup can contain secrets.
+
+In a script, `terraform init -migrate-state -force-copy` answers yes for you. With `-input=false` and no `-force-copy`, init stops with `Error: Can't ask approval for state migration when interactive input is disabled.`
 
 ---
 
@@ -340,13 +358,14 @@ S3 is the AWS default, but Terraform supports many backends. You do not need to 
 You need `aws configure` done and Terraform 1.11 or newer (`terraform -version`).
 
 ```bash
-# --- Part 1: bootstrap the state bucket (local backend) ---
-mkdir tf-bootstrap && cd tf-bootstrap
-# Create main.tf with: provider "aws", aws_s3_bucket,
-# aws_s3_bucket_versioning, and the encryption resource from this lesson.
-# Use a globally unique bucket name.
+# --- Part 1: bootstrap the state bucket, then move its state into it ---
+cd day05-remote-state-backends/demo/bootstrap
 terraform init
-terraform apply        # type yes - the shared bucket now exists
+terraform apply        # type yes - the shared bucket now exists, state is local
+terraform output -raw backend_block > backend.tf
+terraform init -migrate-state   # type yes - the bootstrap state is now in the bucket
+rm terraform.tfstate terraform.tfstate.backup
+cd ../../..
 
 # --- Part 2: point a real project at the backend ---
 cd ..
@@ -376,7 +395,9 @@ terraform apply -lock-timeout=2m
 
 # --- Clean up ---
 terraform destroy      # in tf-app
-# Then empty and destroy the bucket in tf-bootstrap when fully done.
+# Then in demo/bootstrap: delete backend.tf, run terraform init -migrate-state
+# to bring the state back to local, then apply and destroy with
+# -var="force_destroy=true". The demo README has the exact steps.
 ```
 
 **Success check:** after Part 2, opening your S3 bucket in the AWS console shows `app/terraform.tfstate`. In Part 3, the plain second `apply` fails with `Error acquiring the state lock`, and the one with `-lock-timeout=2m` waits and then runs once terminal 1 is done.
