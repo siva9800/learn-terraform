@@ -1,8 +1,27 @@
+# Terraform working files and state: never commit these
+.terraform/
 *.tfstate
 *.tfstate.*
-.terraform/
-.terraform.lock.hcl
-*.tfvars
-!example.tfvars
 crash.log
+crash.*.log
 *.bak
+
+# Saved plan files can contain secret values in readable form
+tfplan
+*.tfplan
+
+# CLI config files can hold API tokens
+.terraformrc
+terraform.rc
+
+# Variable files: commit per-environment files that hold no secrets (Day 11).
+# Put secret values in a file with one of these names, which Git ignores,
+# or better, pass them with TF_VAR_* environment variables (Day 16).
+secret.tfvars
+secrets.tfvars
+*.secret.tfvars
+# *.auto.tfvars load automatically, so keep them as personal local overrides
+*.auto.tfvars
+
+# Do NOT ignore .terraform.lock.hcl: commit it so everyone gets the same
+# provider versions (Day 2).
